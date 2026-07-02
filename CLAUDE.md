@@ -2,8 +2,8 @@
 
 GigFin is a **self-hosted, air-gappable** income/expense ledger for gig-economy workers
 (delivery / rideshare / freelance). Next.js 16 (App Router) + **self-hosted Convex** +
-Better Auth + shadcn/ui (Base UI variant). This is a greenfield rewrite of the original
-SQLite/Drizzle implementation (kept at `../gigfin-old`).
+Better Auth + shadcn/ui (Base UI variant). This is a greenfield rewrite (v2) of an
+original SQLite/Drizzle implementation (deleted once the migration completed).
 
 ## Core design principle: air-gap first
 
@@ -102,3 +102,11 @@ CONVEX_SELF_HOSTED_URL=http://127.0.0.1:3210 \
 
 `scripts/migrate-sqlite.ts` does a one-time import from `~/db.sqlite` (the original instance) into
 self-hosted Convex. See `docs/` and the rewrite plan for the credential-portability details.
+
+## External design memory (dev vault)
+
+Cross-device architectural memory lives in the **dev** Obsidian vault (synced
+across all devices; typically `~/Projects/dev`). Before non-trivial work, consult
+it — start at `_meta/HOME.md`, then `projects/gigfin/` and `_shared/`. Record durable
+decisions there as you go so they carry to other devices (Claude Code's local
+durable memory does not sync between machines).
