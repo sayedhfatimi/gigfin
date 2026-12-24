@@ -22,6 +22,7 @@ import {
   buildMileageRows,
   buildShiftRows,
   formatLineList,
+  type ImportResponse,
   importInChunks,
   importSummary,
 } from "@/lib/csv-import";
@@ -119,7 +120,7 @@ export function DataCard() {
     }: {
       noun: string;
       build: (text: string) => Built<T>;
-      send: (rows: T[]) => Promise<number>;
+      send: (rows: T[]) => Promise<ImportResponse>;
       expected: string;
     },
   ) {
@@ -142,8 +143,8 @@ export function DataCard() {
       const result = await importInChunks(built.rows, send);
       const summary = importSummary({
         noun,
-        sent: built.rows.length,
         inserted: result.inserted,
+        serverSkipped: result.serverSkipped,
         skippedLines: built.skipped,
         failure:
           result.failedAt === undefined
@@ -153,7 +154,11 @@ export function DataCard() {
                 line: built.lines[result.failedAt],
               },
       });
-      if (summary.ok && built.skipped.length === 0) {
+      if (
+        summary.ok &&
+        built.skipped.length === 0 &&
+        result.serverSkipped === 0
+      ) {
         toast.success(summary.message);
       } else if (summary.ok) {
         toast.warning(summary.message);
