@@ -24,22 +24,23 @@ const COMMA_DECIMAL = /^\d*,\d{1,2}$/;
 const DOT_GROUPS_COMMA_DECIMAL = /^[1-9]\d{0,2}(\.\d{3})+,\d{1,2}$/;
 const COMMA_GROUPS = /^[1-9]\d{0,2}(,\d{3})+(\.\d*)?$/;
 
-// The whole input: an optional "-" and currency symbol (either order) before
-// the number, or the symbol after it; spaces allowed. Anything else ("24.5p",
-// "(12.50)", "1e3", "EUR 12") doesn't match and is rejected.
-const SHAPE = /^(-?)\s*([£$€]?)\s*(-?)\s*([\d.,\s]+?)\s*([£$€]?)$/;
+// The whole input once spaces are gone: an optional "+" or "-" and currency
+// symbol (either order) before the number, or the symbol after it. Anything
+// else ("24.5p", "(12.50)", "1e3", "EUR 12", a Unicode minus) doesn't match and
+// is rejected. No part can match the same text two ways, so matching is linear
+// even on hostile input (a CSV cell of 100,000 spaces).
+const SHAPE = /^([+-]?)([£$€]?)([+-]?)([\d.,]+)([£$€]?)$/;
 
 // Parse a user-typed major-unit amount (e.g. "41.50", "12,50", "£1,234.56")
 // into integer minor units. Returns null for anything that isn't a number or
 // whose separators are ambiguous (e.g. "1,2,3"), rather than guessing.
 export function parseMoneyToMinor(input: string): number | null {
-  const m = SHAPE.exec(input.trim());
+  const m = SHAPE.exec(input.replace(/\s/g, ""));
   if (!m) return null;
-  const [, signBefore, symbolBefore, signAfter, body, symbolAfter] = m;
+  const [, signBefore, symbolBefore, signAfter, s, symbolAfter] = m;
   if (signBefore && signAfter) return null;
   if (symbolBefore && symbolAfter) return null;
-  const negative = Boolean(signBefore || signAfter);
-  const s = body.replace(/\s/g, "");
+  const negative = signBefore === "-" || signAfter === "-";
   let normalised: string;
   if (PLAIN.test(s)) normalised = s;
   else if (COMMA_DECIMAL.test(s)) normalised = s.replace(",", ".");

@@ -57,6 +57,30 @@ describe("parseMoneyToMinor", () => {
     expect(parseMoneyToMinor("1\u202f234,56\u00a0€")).toBe(123456);
   });
 
+  it("accepts one leading plus sign", () => {
+    expect(parseMoneyToMinor("+12")).toBe(1200);
+    expect(parseMoneyToMinor("+£12.50")).toBe(1250);
+    expect(parseMoneyToMinor("£+12,50")).toBe(1250);
+    expect(parseMoneyToMinor("+-12")).toBeNull();
+    expect(parseMoneyToMinor("++12")).toBeNull();
+    expect(parseMoneyToMinor("12+")).toBeNull();
+  });
+
+  it("rejects other signs and separators", () => {
+    expect(parseMoneyToMinor("\u221212")).toBeNull(); // Unicode minus
+    expect(parseMoneyToMinor("\u201312")).toBeNull(); // en dash
+    expect(parseMoneyToMinor("1_000")).toBeNull();
+    expect(parseMoneyToMinor("12.50 GBP")).toBeNull();
+  });
+
+  it("stays fast on long whitespace runs (hostile CSV cells)", () => {
+    const hostile = `1${" ".repeat(100_000)}x`;
+    const started = performance.now();
+    expect(parseMoneyToMinor(hostile)).toBeNull();
+    expect(parseMoneyToMinor(`1${" ".repeat(100_000)}2`)).toBe(1200);
+    expect(performance.now() - started).toBeLessThan(50);
+  });
+
   it("rejects any other characters rather than guessing", () => {
     // Pence typed into a pounds field would otherwise store 100x.
     expect(parseMoneyToMinor("24.5p")).toBeNull();
