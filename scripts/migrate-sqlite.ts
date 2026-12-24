@@ -14,9 +14,15 @@
  *   3. If the account already has income, expenses, mileage or shifts, the
  *      import stops rather than duplicating them; set MIGRATION_CONFIRM=1 to
  *      import anyway.
- *   4. If a chunk fails part-way, the script prints a resume command: the same
- *      command with MIGRATION_RUN_ID=<run id>. It re-sends every chunk of that
- *      run; chunks already imported are skipped, so nothing is duplicated.
+ *   4. The script prints the run id as soon as the import starts. If a chunk
+ *      fails part-way, resume with the same command plus
+ *      MIGRATION_RUN_ID=<run id>: the run must belong to the account you name
+ *      and the file must be the same one (both are checked); every chunk is
+ *      re-sent and those already imported are skipped, so nothing is
+ *      duplicated.
+ *   5. While a run is unfinished, a new import is refused. To give it up
+ *      instead (what it imported stays), run the same command with
+ *      MIGRATION_RUN_ID=<run id> MIGRATION_DISCARD=1.
  *
  * It calls the internal mutations migrate:startForUser (vehicles and charging
  * vendors) and then migrate:importForUser once per chunk of ledger rows, each
@@ -27,6 +33,7 @@ import { Database } from "bun:sqlite";
 import {
   chunkLedger,
   mapV1,
+  payloadHash,
   V1_QUERIES,
   type V1Row,
   type V1Tables,
@@ -42,8 +49,11 @@ const email = process.env.MIGRATION_EMAIL;
 const userId = process.env.MIGRATION_USER_ID;
 const confirm = process.env.MIGRATION_CONFIRM === "1";
 const resumeRunId = process.env.MIGRATION_RUN_ID;
+const discardRun = process.env.MIGRATION_DISCARD === "1";
 
-if (!resumeRunId && !email && !userId) {
+// Every step names the account, so a resume or discard is checked against
+// the run's owner.
+if (!email && !userId) {
   throw new Error(
     "Set MIGRATION_EMAIL (the new account's sign-in email) or MIGRATION_USER_ID",
   );
@@ -95,31 +105,56 @@ type Start = {
   skipped: number;
 };
 
-let start: Start;
-if (resumeRunId) {
-  console.log(`Resuming migration run ${resumeRunId}…`);
-  start = { runId: resumeRunId, vehicles: 0, charging: 0, skipped: 0 };
-} else {
-  console.log("Importing vehicles and charging vendors…");
-  start = convexRun("migrate:startForUser", {
-    ...(email ? { email } : { userId }),
-    vehicles: data.vehicles,
-    charging: data.charging,
-    confirm,
-  }) as Start;
-}
-
+const target = email ? { email } : { userId };
 const chunks = chunkLedger(data, {
   maxRows: MAX_CHUNK_ROWS,
   maxBytes: MAX_CHUNK_BYTES,
 });
+const hash = await payloadHash(data);
+
+if (discardRun) {
+  if (!resumeRunId)
+    throw new Error("MIGRATION_DISCARD=1 needs MIGRATION_RUN_ID");
+  convexRun("migrate:discardForUser", { ...target, runId: resumeRunId });
+  console.log(`Discarded migration run ${resumeRunId}.`);
+  process.exit(0);
+}
+
+let start: Start;
+if (resumeRunId) {
+  console.log(`Resuming migration run ${resumeRunId}…`);
+  const run = convexRun("migrate:resumeForUser", {
+    ...target,
+    runId: resumeRunId,
+    payloadHash: hash,
+    chunkCount: chunks.length,
+  }) as { committedIndices: number[] };
+  console.log(
+    `${run.committedIndices.length} of ${chunks.length} chunks were already imported.`,
+  );
+  start = { runId: resumeRunId, vehicles: 0, charging: 0, skipped: 0 };
+} else {
+  console.log("Importing vehicles and charging vendors…");
+  start = convexRun("migrate:startForUser", {
+    ...target,
+    vehicles: data.vehicles,
+    charging: data.charging,
+    payloadHash: hash,
+    chunkCount: chunks.length,
+    confirm,
+  }) as Start;
+  console.log(
+    `Started migration run ${start.runId}. If the import stops, resume with MIGRATION_RUN_ID=${start.runId}.`,
+  );
+}
+
 const total = { income: 0, expenses: 0, odometers: 0 };
 let skipped = start.skipped + data.dropped;
 for (const [index, chunk] of chunks.entries()) {
   console.log(`Importing ledger chunk ${index + 1} of ${chunks.length}…`);
   const res = convexRun(
     "migrate:importForUser",
-    { runId: start.runId, index, ...chunk },
+    { runId: start.runId, payloadHash: hash, index, ...chunk },
     () => {
       console.error(
         `Imported ${index} of ${chunks.length} chunks so far (${total.income} income, ${total.expenses} expenses, ${total.odometers} odometers).`,

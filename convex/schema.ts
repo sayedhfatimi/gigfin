@@ -188,7 +188,14 @@ export default defineSchema({
   migrationRuns: defineTable({
     userId: v.string(),
     vehicleIds: v.array(v.object({ oldId: v.string(), id: v.id("vehicles") })),
+    payloadHash: v.string(), // SHA-256 of the whole mapped v1 file
+    chunkCount: v.number(),
+    committed: v.number(), // chunks committed so far
+    vehicles: v.number(), // vehicles and vendors the start step imported
+    charging: v.number(),
     createdAt: v.number(),
+    completedAt: v.optional(v.number()), // every chunk committed
+    discardedAt: v.optional(v.number()), // given up; can't be continued
   }).index("by_user", ["userId"]),
 
   // One row per committed chunk of a migration run, with what it imported:
@@ -197,6 +204,7 @@ export default defineSchema({
   migrationChunks: defineTable({
     runId: v.id("migrationRuns"),
     index: v.number(),
+    hash: v.string(), // SHA-256 of the chunk's rows, checked on a resend
     income: v.number(),
     expenses: v.number(),
     odometers: v.number(),
