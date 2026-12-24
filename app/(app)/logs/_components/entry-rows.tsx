@@ -14,6 +14,7 @@ import {
   minutesToTime,
   titleCase,
 } from "@/lib/format";
+import { isOpenReading, isOpenShift } from "@/lib/live-entries";
 import { distanceOf } from "@/lib/odometer";
 import { ExpenseForm } from "./forms/expense-form";
 import { IncomeForm } from "./forms/income-form";
@@ -144,9 +145,13 @@ export function MileageEntryRow({
         <p className="text-muted-foreground text-xs">{vehicleLabel}</p>
       </div>
       <div className="flex items-center gap-1">
-        <EditDialog title="Edit mileage">
-          {(close) => <MileageForm initial={row} onDone={close} />}
-        </EditDialog>
+        {/* An open reading is closed from its card above; editing it here would
+            force an end reading (R3-04). */}
+        {!isOpenReading(row) && (
+          <EditDialog title="Edit mileage">
+            {(close) => <MileageForm initial={row} onDone={close} />}
+          </EditDialog>
+        )}
         <DeleteButton onDelete={del} />
       </div>
     </EntryShell>
@@ -171,9 +176,13 @@ export function ShiftEntryRow({ row }: { row: Doc<"shifts"> }) {
         </p>
       </div>
       <div className="flex items-center gap-1">
-        <EditDialog title="Edit shift">
-          {(close) => <ShiftForm initial={row} onDone={close} />}
-        </EditDialog>
+        {/* A live shift is ended from its card above; editing it here would
+            close it at the form's default end time (R3-04). */}
+        {!isOpenShift(row) && (
+          <EditDialog title="Edit shift">
+            {(close) => <ShiftForm initial={row} onDone={close} />}
+          </EditDialog>
+        )}
         <DeleteButton onDelete={del} />
       </div>
     </EntryShell>
