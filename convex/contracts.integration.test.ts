@@ -366,6 +366,39 @@ describe("money and date contracts on every write path", () => {
     ).toBe("Amount: Amounts are whole minor units (pence/cents).");
   });
 
+  it("a stored over-long vehicle label doesn't block Make default", async () => {
+    const { t, as } = setup();
+    const long = "x".repeat(120);
+    const id = await t.run((ctx) =>
+      ctx.db.insert("vehicles", {
+        userId: U,
+        label: long,
+        vehicleType: "EV",
+        isDefault: false,
+        createdAt: 0,
+        updatedAt: 0,
+      }),
+    );
+    await as(U).mutation(api.vehicles.update, {
+      id,
+      label: long,
+      vehicleType: "EV",
+      isDefault: true,
+    });
+    expect((await t.run((ctx) => ctx.db.get(id)))?.isDefault).toBe(true);
+    // A changed label must meet the contract.
+    expect(
+      await expectInvalidArgs(
+        as(U).mutation(api.vehicles.update, {
+          id,
+          label: "y".repeat(81),
+          vehicleType: "EV",
+          isDefault: true,
+        }),
+      ),
+    ).toMatch(/^Label: /);
+  });
+
   it("valid writes still succeed", async () => {
     const { t, as } = setup();
     const c = as(U);

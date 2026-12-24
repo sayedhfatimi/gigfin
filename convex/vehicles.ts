@@ -1,7 +1,9 @@
 import { zid } from "convex-helpers/server/zod";
+import { z } from "zod";
 import { vehicleFields } from "../lib/schemas/vehicle";
 import type { Id } from "./_generated/dataModel";
 import type { MutationCtx } from "./_generated/server";
+import { appError, ERROR_CODES } from "./lib/errors";
 import { authedMutation, authedQueryV } from "./lib/functions";
 import { requireOwner } from "./lib/owner";
 
@@ -63,13 +65,27 @@ export const add = authedMutation({
   },
 });
 
+// A label stored before the 1-80 character contract is sent back unchanged by
+// "Make default" and other edits: accept it as it is, and hold any changed
+// label to the contract.
 export const update = authedMutation({
-  args: { id: zid("vehicles"), ...vehicleFields },
+  args: { id: zid("vehicles"), ...vehicleFields, label: z.string() },
   handler: async (ctx, args) => {
-    requireOwner(ctx.userId, await ctx.db.get(args.id));
+    const existing = requireOwner(ctx.userId, await ctx.db.get(args.id));
+    let label = existing.label;
+    if (args.label !== existing.label) {
+      const parsed = vehicleFields.label.safeParse(args.label);
+      if (!parsed.success) {
+        throw appError(
+          ERROR_CODES.INVALID_INPUT,
+          `Label: ${parsed.error.issues[0].message.replace(/\.$/, "")}.`,
+        );
+      }
+      label = parsed.data;
+    }
     if (args.isDefault) await clearDefaults(ctx, ctx.userId);
     await ctx.db.patch(args.id, {
-      label: args.label.trim(),
+      label,
       vehicleType: args.vehicleType,
       isDefault: args.isDefault,
       updatedAt: Date.now(),
