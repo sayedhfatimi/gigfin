@@ -100,6 +100,8 @@ interface UkRates {
   nicBands: Band[];
   // simplified expenses flat rate for cars and goods vehicles, pence a mile
   mileageTiers: { uptoMiles: number; ratePence: number }[];
+  // caveats for this year's estimate
+  notes?: string[];
 }
 
 // Bands: basic rate on the first £37,700 of taxable income, higher rate up to
@@ -126,7 +128,9 @@ const ukMileage = (firstTierPence: number) => [
 //   2023/24 to 2026/27.
 // - Class 4 NIC: gov.uk "Rates and allowances: National Insurance
 //   contributions" — lower profits limit £12,570, upper £50,270, main rate 9%
-//   (2023/24), 6% (2024/25 to 2026/27), 2% above the upper limit.
+//   (2023/24), 6% (2024/25 to 2026/27), 2% above the upper limit; Class 2
+//   £3.45 a week in 2023/24 (not modelled, noted), no longer payable from
+//   2024/25.
 // - Mileage: gov.uk "Simplified expenses if you're self-employed: Vehicles" —
 //   cars and goods vehicles 45p (before 6 April 2026) / 55p (2026/27) for the
 //   first 10,000 miles, 25p after.
@@ -137,7 +141,14 @@ const UK_BASE = {
   nicLowerProfitsLimit: 12570,
 };
 const UK_RATES: Record<number, UkRates> = {
-  2023: { ...UK_BASE, nicBands: ukNic(0.09), mileageTiers: ukMileage(45) },
+  2023: {
+    ...UK_BASE,
+    nicBands: ukNic(0.09),
+    mileageTiers: ukMileage(45),
+    notes: [
+      "Class 2 National Insurance (£3.45 a week in 2023/24) is not included.",
+    ],
+  },
   2024: { ...UK_BASE, nicBands: ukNic(0.06), mileageTiers: ukMileage(45) },
   2025: { ...UK_BASE, nicBands: ukNic(0.06), mileageTiers: ukMileage(45) },
   2026: { ...UK_BASE, nicBands: ukNic(0.06), mileageTiers: ukMileage(55) },
@@ -159,7 +170,7 @@ function estimateUK(profit: number, r: UkRates) {
     secondaryLabel: "National Insurance",
     additionalMedicare: 0,
     qbiDeduction: 0,
-    notes: [] as string[],
+    notes: r.notes ?? [],
   };
 }
 
@@ -258,6 +269,12 @@ function estimateUS(profit: number, r: UsRates) {
     if (r.qbiMinimum && agi >= r.qbiMinimum.minQbi) {
       qbiDeduction = Math.max(qbiDeduction, r.qbiMinimum.deduction);
     }
+  } else if (r.qbiMinimum && agi >= r.qbiMinimum.minQbi) {
+    // The §199A(i) minimum holds whatever the wage and property limits.
+    qbiDeduction = r.qbiMinimum.deduction;
+    notes.push(
+      `QBI deduction not estimated beyond the ${usd(r.qbiMinimum.deduction)} minimum: taxable income is over the ${usd(r.qbiThreshold)} threshold, where wage and property limits apply.`,
+    );
   } else {
     notes.push(
       `QBI deduction not estimated: taxable income is over the ${usd(r.qbiThreshold)} threshold, where wage and property limits apply.`,
@@ -360,14 +377,16 @@ export function mileageAllowance(
       }
       cents += row.miles * rate.cents;
     }
-    const notes = [...unknownYears].sort().map((y) => {
-      const later = y > US_MILEAGE_KNOWN_THROUGH;
-      const used = later ? US_MILEAGE[US_MILEAGE.length - 1] : US_MILEAGE[0];
-      const asOf = used.from.slice(0, 4);
-      return later
-        ? `Mileage rate as of ${asOf} (${used.cents}¢ a mile): GigFin has no ${y} IRS rate yet.`
-        : `Mileage rate as of ${asOf} (${used.cents}¢ a mile): GigFin has no ${y} IRS rate.`;
-    });
+    const notes = [...unknownYears]
+      .sort((a, b) => a - b)
+      .map((y) => {
+        const later = y > US_MILEAGE_KNOWN_THROUGH;
+        const used = later ? US_MILEAGE[US_MILEAGE.length - 1] : US_MILEAGE[0];
+        const asOf = used.from.slice(0, 4);
+        return later
+          ? `Mileage rate as of ${asOf} (${used.cents}¢ a mile): GigFin has no ${y} IRS rate yet.`
+          : `Mileage rate as of ${asOf} (${used.cents}¢ a mile): GigFin has no ${y} IRS rate.`;
+      });
     return { allowanceMinor: Math.round(cents), notes };
   }
 
@@ -456,10 +475,12 @@ export function computeTaxableProfit(input: {
     miles,
     taxYear,
   );
-  const businessMiles =
+  const businessMiles = Math.max(
+    0,
     typeof miles === "number"
       ? miles
-      : miles.reduce((acc, m) => acc + m.miles, 0);
+      : miles.reduce((acc, m) => acc + Math.max(0, m.miles), 0),
+  );
   const useActual = vehicleActualMinor >= mileage;
   const vehicleDeductionMinor = useActual ? vehicleActualMinor : mileage;
   const allowableExpenseMinor = otherDeductibleMinor + vehicleDeductionMinor;
