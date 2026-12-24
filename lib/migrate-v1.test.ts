@@ -4,7 +4,9 @@ import {
   chunkHash,
   chunkLedger,
   contentHash,
+  MIGRATION_CHUNK_BYTES,
   mapV1,
+  migrationChunks,
   payloadHash,
   V1_QUERIES,
   type V1Tables,
@@ -306,6 +308,36 @@ describe("content hash vectors", () => {
       expect(await all()).toEqual(HASH_VECTORS);
     } finally {
       vi.unstubAllGlobals();
+    }
+  });
+});
+
+describe("migrationChunks (the one chunker both tools use)", () => {
+  it("cuts at 1,000 rows", () => {
+    const income = Array.from({ length: 2500 }, (_, i) => ({
+      platform: "Uber",
+      amountMinor: i,
+      date: "2026-01-10",
+    }));
+    const parts = migrationChunks({ income, expenses: [], odometers: [] });
+    expect(parts.map((p) => p.income.length)).toEqual([1000, 1000, 500]);
+  });
+
+  it("cuts at 96,000 UTF-8 bytes of rows", () => {
+    const expenses = Array.from({ length: 300 }, (_, i) => ({
+      expenseType: "parking" as const,
+      amountMinor: i,
+      date: "2026-01-01",
+      notes: "領".repeat(300), // ~900 bytes a row
+    }));
+    const parts = migrationChunks({ income: [], expenses, odometers: [] });
+    expect(parts.length).toBeGreaterThan(2);
+    for (const p of parts) {
+      const bytes = p.expenses.reduce(
+        (n, r) => n + new TextEncoder().encode(JSON.stringify(r)).length + 1,
+        0,
+      );
+      expect(bytes).toBeLessThanOrEqual(MIGRATION_CHUNK_BYTES);
     }
   });
 });

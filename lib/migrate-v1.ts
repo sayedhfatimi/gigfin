@@ -188,6 +188,21 @@ export function mapV1(tables: V1Tables): MigrationPayload {
   return { vehicles, charging, income, expenses, odometers, dropped };
 }
 
+// The chunk limits both tools use, so the same file always splits into the
+// same chunks and a run started in the app can be continued with the script,
+// or the other way round. 96,000 bytes keeps each chunk well under the
+// 128 KiB a single command-line argument can carry.
+export const MIGRATION_CHUNK_ROWS = 1000;
+export const MIGRATION_CHUNK_BYTES = 96_000;
+
+// The migration's chunks of a payload (the one chunker both tools call).
+export function migrationChunks(ledger: MigrationLedger): MigrationLedger[] {
+  return chunkLedger(ledger, {
+    maxRows: MIGRATION_CHUNK_ROWS,
+    maxBytes: MIGRATION_CHUNK_BYTES,
+  });
+}
+
 // Split the ledger rows into chunks that each fit one Convex mutation: at most
 // `maxRows` rows and at most `maxBytes` of UTF-8 JSON for the rows (the CLI
 // passes each chunk as one command-line argument, R2-09; the argv limit is in

@@ -31,18 +31,13 @@
  */
 import { Database } from "bun:sqlite";
 import {
-  chunkLedger,
   mapV1,
+  migrationChunks,
   payloadHash,
   V1_QUERIES,
   type V1Row,
   type V1Tables,
 } from "../lib/migrate-v1";
-
-// Each chunk travels as one argv string; Linux caps a single argument at
-// 128 KiB, so stay well under it.
-const MAX_CHUNK_BYTES = 96_000;
-const MAX_CHUNK_ROWS = 1000;
 
 const dbPath = process.env.SQLITE_PATH ?? `${process.env.HOME}/db.sqlite`;
 const email = process.env.MIGRATION_EMAIL;
@@ -106,10 +101,9 @@ type Start = {
 };
 
 const target = email ? { email } : { userId };
-const chunks = chunkLedger(data, {
-  maxRows: MAX_CHUNK_ROWS,
-  maxBytes: MAX_CHUNK_BYTES,
-});
+// Each chunk travels as one argv string; the shared chunker keeps it well
+// under Linux's 128 KiB per-argument limit, and splits the same way as the app.
+const chunks = migrationChunks(data);
 const hash = await payloadHash(data);
 
 if (discardRun) {
@@ -154,7 +148,13 @@ for (const [index, chunk] of chunks.entries()) {
   console.log(`Importing ledger chunk ${index + 1} of ${chunks.length}…`);
   const res = convexRun(
     "migrate:importForUser",
-    { runId: start.runId, payloadHash: hash, index, ...chunk },
+    {
+      runId: start.runId,
+      payloadHash: hash,
+      chunkCount: chunks.length,
+      index,
+      ...chunk,
+    },
     () => {
       console.error(
         `Imported ${index} of ${chunks.length} chunks so far (${total.income} income, ${total.expenses} expenses, ${total.odometers} odometers).`,

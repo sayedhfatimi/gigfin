@@ -8,6 +8,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   type MigrationLedger,
   type MigrationPayload,
+  migrationChunks,
   payloadHash,
 } from "../lib/migrate-v1";
 import { api, internal } from "./_generated/api";
@@ -64,7 +65,7 @@ const chunks: MigrationLedger[] = [
 ];
 
 type Caller = ReturnType<ReturnType<typeof setup>["as"]>;
-type Start = { runId: Id<"migrationRuns">; hash: string };
+type Start = { runId: Id<"migrationRuns">; hash: string; chunkCount: number };
 
 // importStart for a payload split into `parts`, with test-friendly typing:
 // rows are sent as given so the server's per-row checks can be exercised.
@@ -79,22 +80,24 @@ async function start(
   } = {},
 ): Promise<Start & { vehicles: number; charging: number; skipped: number }> {
   const hash = await payloadHash(data.hashOf ?? payload);
+  const chunkCount = (data.parts ?? chunks).length;
   const res = await c.mutation(api.migrate.importStart, {
     // biome-ignore lint/suspicious/noExplicitAny: raw rows under test
     vehicles: (data.vehicles ?? vehicles) as any,
     // biome-ignore lint/suspicious/noExplicitAny: raw rows under test
     charging: (data.charging ?? charging) as any,
     payloadHash: hash,
-    chunkCount: (data.parts ?? chunks).length,
+    chunkCount,
     confirm: data.confirm,
   });
-  return { ...res, hash };
+  return { ...res, hash, chunkCount };
 }
 
 function send(c: Caller, s: Start, index: number, part: unknown) {
   return c.mutation(api.migrate.importChunk, {
     runId: s.runId,
     payloadHash: s.hash,
+    chunkCount: s.chunkCount,
     index,
     // biome-ignore lint/suspicious/noExplicitAny: raw rows under test
     ...(part as any),
@@ -226,6 +229,80 @@ describe("resuming a migration after a failure", () => {
       "INVALID_INPUT",
     );
     expect(await c.query(api.income.list, {})).toHaveLength(1);
+  });
+
+  it("refuses a chunk sent with a different batch count", async () => {
+    const { as } = setup();
+    const c = as(A);
+    const s = await start(c);
+    await send(c, s, 0, chunks[0]);
+    await expectCode(
+      send(c, { ...s, chunkCount: 4 }, 1, chunks[1]),
+      "INVALID_INPUT",
+    );
+    const err = await send(c, { ...s, chunkCount: 4 }, 1, chunks[1]).catch(
+      (e) => e,
+    );
+    expect(err.data.message).toMatch(/3 batches/);
+  });
+
+  it("a run started by the CLI can be continued in the browser", async () => {
+    const { t, as } = setup();
+    vi.spyOn(authComponent, "getAnyUserById").mockImplementation(
+      // biome-ignore lint/suspicious/noExplicitAny: Better Auth user stub
+      async (_ctx, id) => (id === A ? ({ _id: id } as any) : null),
+    );
+    // A file big enough for several chunks, chunked by the shared chunker
+    // both tools use.
+    const big: MigrationPayload = {
+      vehicles: [],
+      charging: [],
+      income: Array.from({ length: 2500 }, (_, i) => ({
+        platform: "Uber",
+        amountMinor: i,
+        date: "2026-01-10",
+      })),
+      expenses: [],
+      odometers: [],
+      dropped: 0,
+    };
+    const parts = migrationChunks(big);
+    expect(parts).toHaveLength(3);
+    const hash = await payloadHash(big);
+    // The CLI starts the run and commits chunk 0, then stops.
+    const cli = await t.mutation(internal.migrate.startForUser, {
+      userId: A,
+      vehicles: [],
+      charging: [],
+      payloadHash: hash,
+      chunkCount: parts.length,
+    });
+    await t.mutation(internal.migrate.importForUser, {
+      runId: cli.runId,
+      payloadHash: hash,
+      chunkCount: parts.length,
+      index: 0,
+      ...parts[0],
+    });
+    // The browser dialog finds the run and continues it with the same file.
+    const c = as(A);
+    const run = await c.query(api.migrate.unfinishedRun, {});
+    expect(run).toMatchObject({ payloadHash: hash, chunkCount: parts.length });
+    for (const [index, part] of parts.entries()) {
+      await c.mutation(api.migrate.importChunk, {
+        runId: cli.runId,
+        payloadHash: hash,
+        chunkCount: parts.length,
+        index,
+        ...part,
+      });
+    }
+    expect(await c.query(api.migrate.unfinishedRun, {})).toBeNull();
+    expect(
+      await t.run(
+        async (ctx) => (await ctx.db.query("income").collect()).length,
+      ),
+    ).toBe(2500);
   });
 
   it("refuses a new run while one is unfinished, until it is discarded", async () => {
@@ -503,6 +580,7 @@ describe("R2-18: CLI entry points are internal, with no secret", () => {
     await t.mutation(internal.migrate.importForUser, {
       runId: s.runId,
       payloadHash: hash,
+      chunkCount: chunks.length,
       index: 0,
       ...chunks[0],
     });
@@ -532,6 +610,18 @@ describe("R2-18: CLI entry points are internal, with no secret", () => {
       }),
       "INVALID_INPUT",
     );
+    // Same file, different batch count: says so, not "a different file".
+    const countErr = await t
+      .mutation(internal.migrate.resumeForUser, {
+        userId: A,
+        runId: s.runId,
+        payloadHash: hash,
+        chunkCount: chunks.length + 1,
+      })
+      .catch((e) => e);
+    expect(countErr.data.code).toBe("INVALID_INPUT");
+    expect(countErr.data.message).toMatch(/batches/);
+    expect(countErr.data.message).not.toMatch(/same v1 file/);
     expect(await as(A).query(api.income.list, {})).toHaveLength(1);
     await expectCode(
       t.mutation(internal.migrate.startForUser, {
