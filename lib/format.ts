@@ -12,10 +12,28 @@ export function formatMoney(
   }).format(minor / 100);
 }
 
-// Parse a user-typed major-unit amount (e.g. "41.50") into integer minor units.
-// Returns null if it isn't a finite number.
+// Accepted shapes once currency symbols and spaces are gone. A lone dot is the
+// decimal point. A comma is a decimal point only when it is the single comma and
+// 1–2 digits follow it ("12,50", "1.234,56"); commas in valid groups of three
+// are thousands separators ("1,234", "1,234.56"). Anything else is ambiguous.
+const PLAIN = /^-?(\d+\.?\d*|\.\d+)$/;
+const COMMA_DECIMAL = /^-?\d*,\d{1,2}$/;
+const DOT_GROUPS_COMMA_DECIMAL = /^-?\d{1,3}(\.\d{3})+,\d{1,2}$/;
+const COMMA_GROUPS = /^-?\d{1,3}(,\d{3})+(\.\d*)?$/;
+
+// Parse a user-typed major-unit amount (e.g. "41.50", "12,50", "£1,234.56")
+// into integer minor units. Returns null for anything that isn't a number or
+// whose separators are ambiguous (e.g. "1,2,3"), rather than guessing.
 export function parseMoneyToMinor(input: string): number | null {
-  const n = Number.parseFloat(input.replace(/[^0-9.-]/g, ""));
+  const s = input.replace(/[^0-9.,-]/g, "");
+  let normalised: string;
+  if (PLAIN.test(s)) normalised = s;
+  else if (COMMA_DECIMAL.test(s)) normalised = s.replace(",", ".");
+  else if (DOT_GROUPS_COMMA_DECIMAL.test(s))
+    normalised = s.replace(/\./g, "").replace(",", ".");
+  else if (COMMA_GROUPS.test(s)) normalised = s.replace(/,/g, "");
+  else return null;
+  const n = Number.parseFloat(normalised);
   if (!Number.isFinite(n)) return null;
   return Math.round(n * 100);
 }
