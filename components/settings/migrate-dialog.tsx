@@ -20,18 +20,14 @@ import { Label } from "@/components/ui/label";
 import { api } from "@/convex/_generated/api";
 import type { Id } from "@/convex/_generated/dataModel";
 import {
-  chunkLedger,
   type MigrationLedger,
   type MigrationPayload,
   mapV1,
+  migrationChunks,
   payloadHash,
   V1_QUERIES,
   type V1Tables,
 } from "@/lib/migrate-v1";
-
-// Ledger rows per importChunk call: well inside Convex's per-mutation limits
-// (R1-12), so a large v1 database imports in several transactions.
-const CHUNK_ROWS = 1000;
 
 // A v1 file read in the browser, mapped, chunked and hashed.
 type Loaded = {
@@ -75,7 +71,9 @@ async function readFile(f: File): Promise<Loaded> {
   const data = mapV1(tables);
   return {
     data,
-    chunks: chunkLedger(data, { maxRows: CHUNK_ROWS }),
+    // The shared chunker (the script splits the same way), each chunk well
+    // inside Convex's per-mutation limits (R1-12).
+    chunks: migrationChunks(data),
     hash: await payloadHash(data),
   };
 }
@@ -100,13 +98,29 @@ export function MigrateDialog() {
   // A different file picked while an import is unfinished: discard it first?
   const [pendingDiscard, setPendingDiscard] = useState<Loaded | null>(null);
   const [confirmDiscard, setConfirmDiscard] = useState(false);
+  // The run this dialog started; while it is running it isn't "an earlier
+  // import that didn't finish".
+  const [activeRunId, setActiveRunId] = useState<Id<"migrationRuns"> | null>(
+    null,
+  );
   // Set once the user accepts discarding, so closing that prompt keeps the
   // new file instead of clearing it.
   const discardAccepted = useRef(false);
 
-  const sameFile = Boolean(
-    unfinished && loaded && loaded.hash === unfinished.payloadHash,
+  // While this dialog is starting or running an import (activeRunId is null
+  // until importStart returns), its own run isn't shown as an earlier one.
+  const ownRunInFlight =
+    busy && (activeRunId === null || unfinished?.runId === activeRunId);
+  const earlier = unfinished && !ownRunInFlight ? unfinished : null;
+  const sameHash = Boolean(
+    earlier && loaded && loaded.hash === earlier.payloadHash,
   );
+  // Same file, but split differently (an older or newer GigFin): don't offer
+  // to continue, the server would refuse every batch.
+  const countMismatch = Boolean(
+    sameHash && loaded && loaded.chunks.length !== earlier?.chunkCount,
+  );
+  const sameFile = sameHash && !countMismatch;
 
   function clearFile() {
     setLoaded(null);
@@ -156,6 +170,7 @@ export function MigrateDialog() {
         const res = await importChunk({
           runId,
           payloadHash: l.hash,
+          chunkCount: l.chunks.length,
           index,
           ...chunk,
         });
@@ -186,6 +201,7 @@ export function MigrateDialog() {
   }
 
   async function migrate(l: Loaded, confirm: boolean) {
+    setActiveRunId(null);
     setBusy(true);
     try {
       const start = await importStart({
@@ -195,6 +211,7 @@ export function MigrateDialog() {
         chunkCount: l.chunks.length,
         confirm,
       });
+      setActiveRunId(start.runId);
       if (start.skipped > 0) {
         toast.info(`Skipped ${start.skipped} invalid vehicles or vendors.`);
       }
@@ -212,20 +229,29 @@ export function MigrateDialog() {
   }
 
   async function onContinue() {
-    if (!unfinished || !loaded || !sameFile) return;
+    if (!earlier || !loaded || !sameFile) return;
+    setActiveRunId(earlier.runId);
     setBusy(true);
     try {
-      if (await sendChunks(loaded, unfinished.runId)) finish();
+      if (await sendChunks(loaded, earlier.runId)) finish();
     } finally {
       setBusy(false);
       setProgress(null);
     }
   }
 
-  async function discard() {
-    if (!unfinished) return;
-    await discardRun({ runId: unfinished.runId });
-    setLastError(null);
+  // Returns whether the run was discarded; a failure is reported, not thrown,
+  // so the confirmation closes cleanly.
+  async function discard(): Promise<boolean> {
+    if (!unfinished) return false;
+    try {
+      await discardRun({ runId: unfinished.runId });
+      setLastError(null);
+      return true;
+    } catch (err) {
+      toast.error(`Couldn't discard the earlier import: ${errorMessage(err)}`);
+      return false;
+    }
   }
 
   return (
@@ -254,24 +280,30 @@ export function MigrateDialog() {
             Accounts and preferences don&apos;t carry over.
           </DialogDescription>
         </DialogHeader>
-        {unfinished ? (
+        {earlier ? (
           <div
             role="alert"
             className="space-y-1 rounded-md border border-destructive/40 p-3 text-sm"
           >
             <p className="font-medium">An earlier import didn&apos;t finish.</p>
             <p className="text-muted-foreground">
-              Started {new Date(unfinished.createdAt).toLocaleString()}:{" "}
-              {unfinished.committedIndices.length} of {unfinished.chunkCount}{" "}
-              batches imported ({unfinished.vehicles} vehicles,{" "}
-              {unfinished.charging} vendors, {unfinished.imported.income}{" "}
-              income, {unfinished.imported.expenses} expenses,{" "}
-              {unfinished.imported.odometers} mileage entries).
+              Started {new Date(earlier.createdAt).toLocaleString()}:{" "}
+              {earlier.committedIndices.length} of {earlier.chunkCount} batches
+              imported ({earlier.vehicles} vehicles, {earlier.charging} vendors,{" "}
+              {earlier.imported.income} income, {earlier.imported.expenses}{" "}
+              expenses, {earlier.imported.odometers} mileage entries).
             </p>
             <p className="text-muted-foreground">
               Choose the same v1 file to continue it (nothing already imported
               is added twice), or discard it.
             </p>
+            {countMismatch ? (
+              <p className="text-muted-foreground">
+                This is the same file, but this copy of GigFin splits it into{" "}
+                {loaded?.chunks.length} batches instead of {earlier.chunkCount}.
+                Update GigFin, then continue it here or with the script.
+              </p>
+            ) : null}
             {lastError ? (
               <p className="text-muted-foreground">Error: {lastError}</p>
             ) : null}
@@ -290,7 +322,7 @@ export function MigrateDialog() {
           />
         </div>
         <DialogFooter>
-          {unfinished ? (
+          {earlier ? (
             <>
               <Button
                 variant="outline"
@@ -339,8 +371,7 @@ export function MigrateDialog() {
           description="This isn't the file the unfinished import started with. Discard that import to use this file? What it already imported stays."
           confirmLabel="Discard and use this file"
           onConfirm={async () => {
-            await discard();
-            discardAccepted.current = true;
+            discardAccepted.current = await discard();
           }}
         />
         <ConfirmDialog
@@ -349,7 +380,9 @@ export function MigrateDialog() {
           title="Discard the earlier import?"
           description="What it already imported stays, but it can't be continued afterwards. A new import will ask before adding your v1 data again."
           confirmLabel="Discard"
-          onConfirm={discard}
+          onConfirm={async () => {
+            await discard();
+          }}
         />
       </DialogContent>
     </Dialog>

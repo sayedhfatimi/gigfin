@@ -124,6 +124,7 @@ type StartData = {
 type ChunkData = {
   runId: Id<"migrationRuns">;
   payloadHash: string;
+  chunkCount: number;
   index: number;
   income: unknown[];
   expenses: unknown[];
@@ -139,6 +140,16 @@ async function hasLedgerData(ctx: MutationCtx, userId: string) {
     if (row) return true;
   }
   return false;
+}
+
+// The same file always splits into the same batches (lib/migrate-v1.ts
+// migrationChunks, shared by the app and the script), so a different count
+// means a different version of the splitting, not a different file.
+function batchCountError(expected: number, got: number) {
+  return appError(
+    ERROR_CODES.INVALID_INPUT,
+    `This import was split into ${expected} batches, but this copy of GigFin splits the file into ${got}. Update GigFin and continue it, from the app or the script.`,
+  );
 }
 
 const isUnfinished = (run: Doc<"migrationRuns">) =>
@@ -259,6 +270,9 @@ export async function applyChunk(
       "This isn't the same v1 file as the import you're continuing. Choose the original file, or discard that import.",
     );
   }
+  if (data.chunkCount !== run.chunkCount) {
+    throw batchCountError(run.chunkCount, data.chunkCount);
+  }
   if (
     !Number.isInteger(data.index) ||
     data.index < 0 ||
@@ -278,7 +292,7 @@ export async function applyChunk(
     if (done.hash !== hash) {
       throw appError(
         ERROR_CODES.INVALID_INPUT,
-        "This batch doesn't match the one already imported for this run. Continue with the original file and the same tool (app or script) that started it.",
+        "This batch doesn't match the one already imported for this run. Continue with the original v1 file, from the app or the script.",
       );
     }
     return {
@@ -394,6 +408,7 @@ export const importStart = authedMutationV({
 const chunkArgs = {
   runId: v.id("migrationRuns"),
   payloadHash: v.string(),
+  chunkCount: v.number(),
   index: v.number(),
   ...ledgerArgs,
 };
@@ -502,11 +517,14 @@ export const resumeForUser = internalMutation({
   handler: async (ctx, { userId, email, runId, payloadHash, chunkCount }) => {
     const owner = await resolveUser(ctx, { userId, email });
     const run = requireOwner(owner, await ctx.db.get(runId));
-    if (run.payloadHash !== payloadHash || run.chunkCount !== chunkCount) {
+    if (run.payloadHash !== payloadHash) {
       throw appError(
         ERROR_CODES.INVALID_INPUT,
         "This isn't the same v1 file as the import you're continuing. Use the original file, or discard that import.",
       );
+    }
+    if (run.chunkCount !== chunkCount) {
+      throw batchCountError(run.chunkCount, chunkCount);
     }
     if (run.discardedAt !== undefined) {
       throw appError(
