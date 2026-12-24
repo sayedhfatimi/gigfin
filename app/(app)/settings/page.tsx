@@ -19,6 +19,7 @@ import {
 } from "@/components/ui/card";
 import { Label } from "@/components/ui/label";
 import { api } from "@/convex/_generated/api";
+import { userMessage } from "@/lib/errors";
 
 const CURRENCY_OPTIONS = [
   "GBP",
@@ -91,7 +92,7 @@ export default function SettingsPage() {
       await update(form);
       toast.success("Settings saved");
     } catch (e) {
-      toast.error(e instanceof Error ? e.message : "Failed to save");
+      toast.error(userMessage(e, "Failed to save"));
     } finally {
       setBusy(false);
     }

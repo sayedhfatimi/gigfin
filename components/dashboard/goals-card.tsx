@@ -20,6 +20,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Skeleton } from "@/components/ui/skeleton";
 import { api } from "@/convex/_generated/api";
+import { userMessage } from "@/lib/errors";
 import { formatMoney, parseMoneyToMinor, todayISO } from "@/lib/format";
 
 const TYPE_OPTIONS = [
@@ -78,8 +79,8 @@ export function GoalsCard({ currency }: { currency: string }) {
                         title="Delete this goal?"
                         confirmLabel="Delete"
                         onConfirm={() =>
-                          remove({ id: g._id }).catch(() =>
-                            toast.error("Failed to delete"),
+                          remove({ id: g._id }).catch((err) =>
+                            toast.error(userMessage(err, "Failed to delete")),
                           )
                         }
                         trigger={
@@ -125,7 +126,7 @@ function GoalForm({ onDone }: { onDone: () => void }) {
       await add({ type, period, targetMinor, startDate: todayISO() });
       onDone();
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Failed to add");
+      toast.error(userMessage(err, "Failed to add"));
     } finally {
       setBusy(false);
     }

@@ -5,6 +5,7 @@ import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { DialogFooter } from "@/components/ui/dialog";
 import { Label } from "@/components/ui/label";
+import { userMessage } from "@/lib/errors";
 
 export function Field({
   label,
@@ -40,7 +41,7 @@ export function EntryForm({
     try {
       if (await onSubmit()) onDone();
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Failed to save");
+      toast.error(userMessage(err, "Failed to save"));
     } finally {
       setBusy(false);
     }

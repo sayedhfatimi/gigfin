@@ -8,6 +8,7 @@ import { Card, CardContent } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { api } from "@/convex/_generated/api";
 import type { Doc } from "@/convex/_generated/dataModel";
+import { userMessage } from "@/lib/errors";
 
 // An open odometer reading, with an inline input to log the end reading.
 export function ActiveMileageCard({
@@ -32,9 +33,7 @@ export function ActiveMileageCard({
       await end({ id: reading._id, endReading: value });
       toast.success("Reading closed");
     } catch (err) {
-      toast.error(
-        err instanceof Error ? err.message : "Failed to close reading",
-      );
+      toast.error(userMessage(err, "Failed to close reading"));
     } finally {
       setBusy(false);
     }

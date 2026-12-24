@@ -7,6 +7,7 @@ import { ReceiptButton } from "@/components/receipt-button";
 import { api } from "@/convex/_generated/api";
 import type { Doc } from "@/convex/_generated/dataModel";
 import { useIsMobile } from "@/hooks/use-mobile";
+import { userMessage } from "@/lib/errors";
 import {
   formatDuration,
   formatMoney,
@@ -43,7 +44,9 @@ function EntryShell({
     return (
       <SwipeableRow
         onDelete={() => {
-          onDelete().catch(() => toast.error("Failed to delete"));
+          onDelete().catch((err) =>
+            toast.error(userMessage(err, "Failed to delete")),
+          );
         }}
       >
         {body}
