@@ -15,20 +15,20 @@ import {
   trustedClientIpHeaders,
 } from "../lib/auth-client-ip";
 import {
-  ACCOUNT_RULE,
-  accountKey,
+  type Check,
   type Counter,
   CREDENTIAL_PATHS,
+  checksFor,
   decide,
-  ipKey,
-  normaliseEmail,
+  emailAccount,
+  LONGEST_WINDOW_S,
+  PRUNE_MARKER_KEY,
   type Rule,
-  SHARED_RULE,
-  TRUSTED_IP_RULE,
+  refund,
 } from "../lib/auth-rate-limit";
 import { components } from "./_generated/api";
 import type { DataModel } from "./_generated/dataModel";
-import { internalMutation, query } from "./_generated/server";
+import { internalMutation, type MutationCtx, query } from "./_generated/server";
 import authConfig from "./auth.config";
 
 const siteUrl = process.env.SITE_URL ?? "http://localhost:3000";
@@ -55,70 +55,199 @@ const trustedClientIp = (): BetterAuthPlugin => ({
   },
 });
 
-// Older than every window in use, so safe to delete.
-const PRUNE_AFTER_MS =
-  2 *
-  1000 *
-  Math.max(ACCOUNT_RULE.window, TRUSTED_IP_RULE.window, SHARED_RULE.window);
+// Rate-limit counters live in the Better Auth component's rateLimit table and
+// change only through the mutations below, each one transaction, so concurrent
+// requests are serialised by Convex instead of racing (the Better Auth adapter
+// has no transactions). See lib/auth-rate-limit.ts for the rules.
 
-// One atomic fixed-window step for a rate-limit key (see lib/auth-rate-limit.ts).
-// A single mutation reads and writes the counter, so concurrent requests are
-// serialised by Convex instead of racing (the Better Auth adapter has no
-// transactions). Counters live in the Better Auth component's rateLimit table.
-export const consumeRateLimit = internalMutation({
-  args: { key: v.string(), window: v.number(), max: v.number() },
+const rateLimitRow = async (
+  ctx: MutationCtx,
+  key: string,
+): Promise<Counter | null> =>
+  (await ctx.runQuery(components.betterAuth.adapter.findOne, {
+    model: "rateLimit",
+    where: [{ field: "key", value: key }],
+  })) as Counter | null;
+
+const writeRateLimitRow = async (
+  ctx: MutationCtx,
+  key: string,
+  exists: boolean,
+  next: Counter,
+) => {
+  if (exists) {
+    await ctx.runMutation(components.betterAuth.adapter.updateOne, {
+      input: {
+        model: "rateLimit",
+        where: [{ field: "key", value: key }],
+        update: next,
+      },
+    });
+  } else {
+    await ctx.runMutation(components.betterAuth.adapter.create, {
+      input: { model: "rateLimit", data: { key, ...next } },
+    });
+  }
+};
+
+// Counters older than this are dead (twice the longest window).
+const PRUNE_AFTER_MS = 2 * 1000 * LONGEST_WINDOW_S;
+// How long after the first new counter the clean-up runs, and when a pending
+// marker is considered stale (its job lost) and replaced.
+const PRUNE_DELAY_MS = 10 * 60_000;
+const PRUNE_STALE_MS = 30 * 60_000;
+// Rows one prune step may delete; the component caps the rows it reads.
+const PRUNE_PAGE = 50;
+
+// Schedules the clean-up job unless one is already pending (marker row).
+// Called only when a new counter row was created, so the hot path normally
+// reads one indexed row and writes nothing extra.
+async function schedulePrune(ctx: MutationCtx, now: number) {
+  const marker = await rateLimitRow(ctx, PRUNE_MARKER_KEY);
+  if (marker && now - marker.lastRequest < PRUNE_STALE_MS) return;
+  await writeRateLimitRow(ctx, PRUNE_MARKER_KEY, marker !== null, {
+    count: 0,
+    lastRequest: now,
+  });
+  await ctx.scheduler.runAfter(PRUNE_DELAY_MS, pruneRateLimitsRef, {
+    cursor: null,
+  });
+}
+
+/**
+ * Take one unit from every counter in `checks`, atomically: if any of them
+ * refuses, none is counted. Returns the window each unit was taken from, for
+ * a refund.
+ */
+export const consumeRateLimits = internalMutation({
+  args: {
+    checks: v.array(
+      v.object({ key: v.string(), window: v.number(), max: v.number() }),
+    ),
+  },
   returns: v.object({
     allowed: v.boolean(),
     retryAfter: v.union(v.number(), v.null()),
+    taken: v.array(v.object({ key: v.string(), windowStart: v.number() })),
   }),
-  handler: async (ctx, { key, window, max }) => {
+  handler: async (ctx, { checks }) => {
     const now = Date.now();
-    const row = (await ctx.runQuery(components.betterAuth.adapter.findOne, {
-      model: "rateLimit",
-      where: [{ field: "key", value: key }],
-    })) as Counter | null;
-    const { allowed, retryAfter, next } = decide(row, { window, max }, now);
-    if (next && row) {
-      await ctx.runMutation(components.betterAuth.adapter.updateOne, {
-        input: {
-          model: "rateLimit",
-          where: [{ field: "key", value: key }],
-          update: next,
-        },
-      });
-    } else if (next) {
-      await ctx.runMutation(components.betterAuth.adapter.create, {
-        input: { model: "rateLimit", data: { key, ...next } },
-      });
-      // Prune a few counters whose window ended long ago (bounded read).
-      await ctx.runMutation(components.betterAuth.adapter.deleteMany, {
+    const steps = [];
+    for (const check of checks) {
+      const row = await rateLimitRow(ctx, check.key);
+      steps.push({ check, row, decision: decide(row, check, now) });
+    }
+    const refused = steps.filter((s) => !s.decision.allowed);
+    if (refused.length > 0) {
+      const retryAfter = Math.max(
+        ...refused.map((s) => s.decision.retryAfter ?? 1),
+      );
+      return { allowed: false, retryAfter, taken: [] };
+    }
+    let created = false;
+    for (const { check, row, decision } of steps) {
+      if (!decision.next) continue;
+      await writeRateLimitRow(ctx, check.key, row !== null, decision.next);
+      created ||= row === null;
+    }
+    if (created) await schedulePrune(ctx, now);
+    return {
+      allowed: true,
+      retryAfter: null,
+      taken: steps.map((s) => ({
+        key: s.check.key,
+        windowStart: (s.decision.next as Counter).lastRequest,
+      })),
+    };
+  },
+});
+
+/** Give back units taken by consumeRateLimits (the attempt succeeded). */
+export const refundRateLimits = internalMutation({
+  args: {
+    taken: v.array(v.object({ key: v.string(), windowStart: v.number() })),
+  },
+  returns: v.null(),
+  handler: async (ctx, { taken }) => {
+    for (const { key, windowStart } of taken) {
+      const next = refund(await rateLimitRow(ctx, key), windowStart);
+      if (next) await writeRateLimitRow(ctx, key, true, next);
+    }
+    return null;
+  },
+});
+
+/**
+ * Scheduled clean-up of dead counters, one bounded page per run. Continues in
+ * a new run while pages remain, then removes the pending marker.
+ */
+export const pruneRateLimits = internalMutation({
+  args: { cursor: v.union(v.string(), v.null()) },
+  returns: v.null(),
+  handler: async (ctx, { cursor }) => {
+    const result = (await ctx.runMutation(
+      components.betterAuth.adapter.deleteMany,
+      {
         input: {
           model: "rateLimit",
           where: [
             {
               field: "lastRequest",
               operator: "lt",
-              value: now - PRUNE_AFTER_MS,
+              value: Date.now() - PRUNE_AFTER_MS,
             },
           ],
         },
-        paginationOpts: { numItems: 20, cursor: null },
+        paginationOpts: { numItems: PRUNE_PAGE, cursor },
+      },
+    )) as { isDone: boolean; continueCursor: string };
+    if (!result.isDone) {
+      await ctx.scheduler.runAfter(0, pruneRateLimitsRef, {
+        cursor: result.continueCursor,
       });
+      return null;
     }
-    return { allowed, retryAfter };
+    await ctx.runMutation(components.betterAuth.adapter.deleteOne, {
+      input: {
+        model: "rateLimit",
+        where: [{ field: "key", value: PRUNE_MARKER_KEY }],
+      },
+    });
+    return null;
   },
 });
 
-const consumeRateLimitRef = makeFunctionReference<
-  "mutation",
-  { key: string; window: number; max: number },
-  { allowed: boolean; retryAfter: number | null }
->("auth:consumeRateLimit");
+type Taken = { key: string; windowStart: number }[];
 
-type Consume = (
-  key: string,
-  rule: Rule,
-) => Promise<{ allowed: boolean; retryAfter: number | null }>;
+const consumeRateLimitsRef = makeFunctionReference<
+  "mutation",
+  { checks: { key: string; window: number; max: number }[] },
+  { allowed: boolean; retryAfter: number | null; taken: Taken }
+>("auth:consumeRateLimits");
+const refundRateLimitsRef = makeFunctionReference<
+  "mutation",
+  { taken: Taken },
+  null
+>("auth:refundRateLimits");
+const pruneRateLimitsRef = makeFunctionReference<
+  "mutation",
+  { cursor: string | null },
+  null
+>("auth:pruneRateLimits");
+
+type Limiter = {
+  consume: (
+    checks: Check[],
+  ) => Promise<{ allowed: boolean; retryAfter: number | null; taken: Taken }>;
+  refund: (taken: Taken) => Promise<null>;
+};
+
+// Convex's error when a mutation keeps conflicting with concurrent writes.
+const isWriteConflict = (error: unknown) =>
+  error instanceof Error &&
+  /OptimisticConcurrencyControl|changed while this mutation was being run/i.test(
+    error.message,
+  );
 
 const tooManyRequests = (retryAfter: number | null) =>
   new APIError(
@@ -132,16 +261,13 @@ type HookContext = Parameters<typeof getSessionFromCtx>[0];
 // The account a credential request is about: the normalised email for
 // sign-in/sign-up, otherwise the signed-in user, or (two-factor during sign-in)
 // the user the two-factor cookie was issued to. Null if it can't be told; the
-// endpoint itself then rejects the request.
+// request then counts nothing and the endpoint rejects it as usual.
 async function accountOf(
   ctx: HookContext,
-  kind: "email" | "user",
+  by: "email" | "user",
 ): Promise<string | null> {
-  if (kind === "email") {
-    const email = (ctx.body as { email?: unknown } | undefined)?.email;
-    return typeof email === "string" && email.trim()
-      ? normaliseEmail(email)
-      : null;
+  if (by === "email") {
+    return emailAccount((ctx.body as { email?: unknown } | undefined)?.email);
   }
   const session = await getSessionFromCtx(ctx);
   if (session) return session.user.id;
@@ -154,41 +280,51 @@ async function accountOf(
   return verification?.value ?? null;
 }
 
-// Credential endpoints: per-account limit first (always), then the per-IP
-// limit, generous when the IP isn't trusted. A request refused per account
-// never counts against the IP bucket, so hammering one account can't use up
-// the shared bucket everyone else needs. See lib/auth-rate-limit.ts.
-const credentialRateLimit = (consume: Consume | null): BetterAuthPlugin => ({
-  id: "gigfin-credential-rate-limit",
-  hooks: {
-    before: [
-      {
-        matcher: (ctx) =>
-          consume !== null &&
-          Boolean(ctx.path && Object.hasOwn(CREDENTIAL_PATHS, ctx.path)),
-        handler: createAuthMiddleware(async (ctx) => {
-          if (!consume) return;
-          const kind = CREDENTIAL_PATHS[ctx.path];
-          const account = await accountOf(ctx, kind);
-          if (account) {
-            const scope = ctx.path.replace(/^\//, "");
-            const result = await consume(
-              await accountKey(scope, account),
-              ACCOUNT_RULE,
+const isCredentialPath = (path: string | undefined): path is string =>
+  path !== undefined && Object.hasOwn(CREDENTIAL_PATHS, path);
+
+// Credential endpoints count FAILED attempts only: one unit is taken from
+// every layer before the attempt (all or nothing, see consumeRateLimits) and
+// refunded if it succeeds, so bursts can't overshoot and successful sign-ins
+// never count. Units taken per request are kept by Request object.
+const credentialRateLimit = (limiter: Limiter | null): BetterAuthPlugin => {
+  const pending = new WeakMap<object, Taken>();
+  return {
+    id: "gigfin-credential-rate-limit",
+    hooks: {
+      before: [
+        {
+          matcher: (ctx) => limiter !== null && isCredentialPath(ctx.path),
+          handler: createAuthMiddleware(async (ctx) => {
+            if (!limiter || !ctx.request || !isCredentialPath(ctx.path)) return;
+            const { by, scope } = CREDENTIAL_PATHS[ctx.path];
+            const account = await accountOf(ctx, by);
+            if (!account) return;
+            const ip = ctx.headers?.get(TRUSTED_CLIENT_IP_HEADER) ?? null;
+            const result = await limiter.consume(
+              await checksFor(scope, account, ip),
             );
             if (!result.allowed) throw tooManyRequests(result.retryAfter);
-          }
-          const ip = ctx.headers?.get(TRUSTED_CLIENT_IP_HEADER) ?? null;
-          const result = await consume(
-            ipKey(ip, ctx.path),
-            ip ? TRUSTED_IP_RULE : SHARED_RULE,
-          );
-          if (!result.allowed) throw tooManyRequests(result.retryAfter);
-        }),
-      },
-    ],
-  },
-});
+            pending.set(ctx.request, result.taken);
+          }),
+        },
+      ],
+      after: [
+        {
+          matcher: (ctx) => limiter !== null && isCredentialPath(ctx.path),
+          handler: createAuthMiddleware(async (ctx) => {
+            const taken = ctx.request ? pending.get(ctx.request) : undefined;
+            if (!limiter || !ctx.request || !taken) return;
+            pending.delete(ctx.request);
+            // Anything but an error is a success: refund it.
+            if (ctx.context.returned instanceof Error) return;
+            await limiter.refund(taken);
+          }),
+        },
+      ],
+    },
+  };
+};
 
 // For display only (Settings → Active sessions): the verified client IP when
 // there is one, otherwise the first X-Forwarded-For address the app saw, which
@@ -204,16 +340,36 @@ function displayIp(headers: Headers | undefined): string | null {
 export const authComponent = createClient<DataModel>(components.betterAuth);
 
 export const createAuth = (ctx: GenericCtx<DataModel>) => {
-  // Rate-limit counters go through one atomic mutation. Only HTTP requests
-  // (an action ctx) are ever rate-limited; other ctx kinds never reach it.
-  const consume: Consume | null =
+  // Rate-limit counters go through atomic mutations. Only HTTP requests (an
+  // action ctx) are ever rate-limited; other ctx kinds never reach them.
+  const limiter: Limiter | null =
     "runMutation" in ctx
-      ? (key, rule) =>
-          ctx.runMutation(consumeRateLimitRef, {
-            key,
-            window: rule.window,
-            max: rule.max,
-          })
+      ? {
+          consume: async (checks) => {
+            try {
+              return await ctx.runMutation(consumeRateLimitsRef, {
+                checks: checks.map(({ key, rule }) => ({ key, ...rule })),
+              });
+            } catch (error) {
+              // Many concurrent requests on one counter (one client hammering
+              // one account or IP) can exhaust Convex's conflict retries.
+              // Refuse that request rather than fail with a 500.
+              if (isWriteConflict(error)) {
+                return { allowed: false, retryAfter: 1, taken: [] };
+              }
+              throw error;
+            }
+          },
+          refund: async (taken) => {
+            try {
+              await ctx.runMutation(refundRateLimitsRef, { taken });
+            } catch (error) {
+              // A lost refund only counts one success as a failure.
+              console.warn("[gigfin] rate-limit refund failed", error);
+            }
+            return null;
+          },
+        }
       : null;
 
   return betterAuth({
@@ -228,33 +384,39 @@ export const createAuth = (ctx: GenericCtx<DataModel>) => {
       disableSignUp,
       requireEmailVerification: false,
     },
-    // Better Auth's own per-IP limiter covers every other endpoint (100 per
-    // 10 s per trusted IP, or shared when there is none), through the same
-    // atomic counter. Enabled explicitly because Better Auth only defaults it
-    // on when NODE_ENV is "production". Credential endpoints are limited by
+    // Better Auth's own per-IP limiter covers the non-credential endpoints,
+    // only for a trusted client IP (100 per 10 s by default), through the same
+    // atomic counters. Without a trusted IP clients can't be told apart, so
+    // it doesn't run at all: a shared bucket would let one client lock out
+    // everyone. Enabled explicitly because Better Auth only defaults it on
+    // when NODE_ENV is "production". Credential endpoints are limited by
     // credentialRateLimit() instead.
     rateLimit: {
       enabled: true,
-      ...(consume
+      ...(limiter
         ? {
             customStorage: {
               get: async () => null,
               set: async () => {},
-              consume: (key: string, rule: Rule) => consume(key, rule),
+              consume: async (key: string, rule: Rule) =>
+                limiter.consume([{ key: `better-auth|${key}`, rule }]),
             },
           }
         : { storage: "memory" as const }),
+      // First match wins, in this order.
       customRules: {
         ...Object.fromEntries(
           Object.keys(CREDENTIAL_PATHS).map((path) => [path, false as const]),
         ),
-        // Never limit session reads and token/key fetches: they need a valid
-        // session cookie (or serve public keys, fetched by the backend
-        // itself), so throttling them protects nothing.
+        // Session reads and token/key fetches need a valid session cookie
+        // (or serve public keys, fetched by the backend itself), so
+        // throttling them protects nothing.
         "/get-session": false,
         "/convex/token": false,
         "/convex/jwks": false,
         "/convex/.well-known/openid-configuration": false,
+        "/**": (request: Request, current: Rule) =>
+          request.headers.has(TRUSTED_CLIENT_IP_HEADER) ? current : false,
       },
     },
     advanced: {
@@ -276,7 +438,7 @@ export const createAuth = (ctx: GenericCtx<DataModel>) => {
     },
     plugins: [
       trustedClientIp(),
-      credentialRateLimit(consume),
+      credentialRateLimit(limiter),
       // TOTP two-factor (supported by the default component schema).
       twoFactor(),
       // Required for Convex compatibility — keep last.

@@ -13,8 +13,8 @@
 //    backend hold.
 // 2. A Better Auth plugin in `convex/auth.ts` verifies the stamp and copies a
 //    valid IP into `TRUSTED_CLIENT_IP_HEADER`, the only header the rate limiter
-//    reads. Unsigned or forged values are dropped, so those requests share one
-//    bucket per endpoint instead of picking their own.
+//    reads. Unsigned or forged values are dropped, so those requests get no
+//    per-IP limit (only per-account limits) instead of picking their own IP.
 
 /** Client IP as stamped by the Next.js auth route. */
 export const CLIENT_IP_HEADER = "x-gigfin-client-ip";
