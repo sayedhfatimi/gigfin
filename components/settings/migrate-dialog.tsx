@@ -1,9 +1,11 @@
 "use client";
 
 import { useMutation } from "convex/react";
+import { ConvexError } from "convex/values";
 import { DatabaseZap } from "lucide-react";
 import { useState } from "react";
 import { toast } from "sonner";
+import { ConfirmDialog } from "@/components/confirm-dialog";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -17,134 +19,121 @@ import {
 import { Label } from "@/components/ui/label";
 import { api } from "@/convex/_generated/api";
 import {
-  EXPENSE_TYPES,
-  UNIT_RATE_UNITS,
-  VEHICLE_TYPES,
-} from "@/convex/lib/constants";
+  chunkLedger,
+  type MigrationPayload,
+  mapV1,
+  V1_QUERIES,
+  type V1Tables,
+} from "@/lib/migrate-v1";
 
-type ExpenseType = (typeof EXPENSE_TYPES)[number];
-type VehicleType = (typeof VEHICLE_TYPES)[number];
-type UnitRateUnit = (typeof UNIT_RATE_UNITS)[number];
+// Ledger rows per importChunk call: well inside Convex's per-mutation limits
+// (R1-12), so a large v1 database imports in several transactions.
+const CHUNK_ROWS = 1000;
 
-const EXP = new Set<string>(EXPENSE_TYPES);
-const VEH = new Set<string>(VEHICLE_TYPES);
-const UNIT = new Set<string>(UNIT_RATE_UNITS);
+const isConfirmRequired = (err: unknown) =>
+  err instanceof ConvexError &&
+  (err.data as { code?: string } | undefined)?.code === "CONFIRM_REQUIRED";
 
 export function MigrateDialog() {
-  const importMine = useMutation(api.migrate.importMine);
+  const importStart = useMutation(api.migrate.importStart);
+  const importChunk = useMutation(api.migrate.importChunk);
   const [open, setOpen] = useState(false);
   const [file, setFile] = useState<File | null>(null);
   const [busy, setBusy] = useState(false);
+  const [progress, setProgress] = useState<string | null>(null);
+  // Data read from the file, held while the user confirms a re-run (R1-13).
+  const [pending, setPending] = useState<MigrationPayload | null>(null);
+
+  async function readFile(f: File): Promise<MigrationPayload> {
+    const initSqlJs = (await import("sql.js")).default;
+    const SQL = await initSqlJs({ locateFile: () => "/sql-wasm.wasm" });
+    const db = new SQL.Database(new Uint8Array(await f.arrayBuffer()));
+    const rows = (sql: string): Record<string, unknown>[] => {
+      try {
+        const res = db.exec(sql);
+        if (res.length === 0) return [];
+        const { columns, values } = res[0];
+        return values.map((row) =>
+          Object.fromEntries(columns.map((c, i) => [c, row[i]])),
+        );
+      } catch {
+        return [];
+      }
+    };
+    const tables = Object.fromEntries(
+      Object.entries(V1_QUERIES).map(([k, sql]) => [k, rows(sql)]),
+    ) as V1Tables;
+    db.close();
+    return mapV1(tables);
+  }
+
+  async function run(data: MigrationPayload, confirm: boolean) {
+    const start = await importStart({
+      vehicles: data.vehicles,
+      charging: data.charging,
+      confirm,
+    });
+    const chunks = chunkLedger(data, { maxRows: CHUNK_ROWS });
+    const total = { income: 0, expenses: 0, odometers: 0 };
+    let skipped = start.skipped + data.dropped;
+    for (const [i, chunk] of chunks.entries()) {
+      setProgress(`Importing… ${i + 1} of ${chunks.length}`);
+      const res = await importChunk({ vehicleIds: start.vehicleIds, ...chunk });
+      total.income += res.income;
+      total.expenses += res.expenses;
+      total.odometers += res.odometers;
+      skipped += res.skipped;
+    }
+    toast.success(
+      `Imported ${total.income} income, ${total.expenses} expenses, ${total.odometers} mileage, ${start.vehicles} vehicles.` +
+        (skipped > 0 ? ` Skipped ${skipped} invalid rows.` : ""),
+    );
+    setOpen(false);
+    setFile(null);
+  }
+
+  async function migrate(data: MigrationPayload, confirm: boolean) {
+    setBusy(true);
+    try {
+      await run(data, confirm);
+    } catch (err) {
+      if (!confirm && isConfirmRequired(err)) {
+        setPending(data);
+        return;
+      }
+      const message =
+        err instanceof ConvexError
+          ? (err.data as { message?: string }).message
+          : err instanceof Error
+            ? err.message
+            : undefined;
+      toast.error(message ?? "Migration failed");
+    } finally {
+      setBusy(false);
+      setProgress(null);
+    }
+  }
 
   async function onMigrate() {
     if (!file) {
       toast.error("Choose your v1 db.sqlite file.");
       return;
     }
-    setBusy(true);
+    let data: MigrationPayload;
     try {
-      const initSqlJs = (await import("sql.js")).default;
-      const SQL = await initSqlJs({ locateFile: () => "/sql-wasm.wasm" });
-      const db = new SQL.Database(new Uint8Array(await file.arrayBuffer()));
-
-      const rows = (sql: string): Record<string, unknown>[] => {
-        try {
-          const res = db.exec(sql);
-          if (res.length === 0) return [];
-          const { columns, values } = res[0];
-          return values.map((row) =>
-            Object.fromEntries(columns.map((c, i) => [c, row[i]])),
-          );
-        } catch {
-          return [];
-        }
-      };
-
-      const vehicles = rows(
-        "SELECT id, label, vehicle_type, is_default FROM vehicle_profiles",
-      )
-        .filter((r) => VEH.has(String(r.vehicle_type)))
-        .map((r) => ({
-          oldId: String(r.id),
-          label: String(r.label),
-          vehicleType: String(r.vehicle_type) as VehicleType,
-          isDefault: Boolean(r.is_default),
-        }));
-
-      const income = rows("SELECT platform, amount, date FROM income").map(
-        (r) => ({
-          platform: String(r.platform),
-          amountMinor: Math.round((Number(r.amount) || 0) * 100),
-          date: String(r.date),
-        }),
-      );
-
-      const expenses = rows(
-        "SELECT expense_type, amount_minor, paid_at, vehicle_profile_id, notes, unit_rate_minor, unit_rate_unit FROM expenses",
-      )
-        .filter((r) => EXP.has(String(r.expense_type)))
-        .map((r) => ({
-          expenseType: String(r.expense_type) as ExpenseType,
-          amountMinor: Number(r.amount_minor),
-          date: String(r.paid_at),
-          oldVehicleId: r.vehicle_profile_id
-            ? String(r.vehicle_profile_id)
-            : undefined,
-          notes: r.notes ? String(r.notes) : undefined,
-          unitRateMinor:
-            r.unit_rate_minor != null ? Number(r.unit_rate_minor) : undefined,
-          unitRateUnit:
-            r.unit_rate_unit && UNIT.has(String(r.unit_rate_unit))
-              ? (String(r.unit_rate_unit) as UnitRateUnit)
-              : undefined,
-        }));
-
-      const odometers = rows(
-        "SELECT date, start_reading, end_reading, vehicle_profile_id, notes FROM odometers",
-      ).map((r) => ({
-        date: String(r.date),
-        startReading: Number(r.start_reading),
-        endReading: Number(r.end_reading),
-        oldVehicleId: r.vehicle_profile_id
-          ? String(r.vehicle_profile_id)
-          : undefined,
-        notes: r.notes ? String(r.notes) : undefined,
-      }));
-
-      const charging = rows(
-        "SELECT label, unit_rate_minor, unit_rate_unit FROM charging_vendors",
-      )
-        .filter((r) => UNIT.has(String(r.unit_rate_unit)))
-        .map((r) => ({
-          label: String(r.label),
-          unitRateMinor: Number(r.unit_rate_minor),
-          unitRateUnit: String(r.unit_rate_unit) as UnitRateUnit,
-        }));
-
-      db.close();
-
-      if (income.length + expenses.length + vehicles.length === 0) {
-        toast.error("No GigFin v1 data found in that file.");
-        return;
-      }
-
-      const res = await importMine({
-        vehicles,
-        income,
-        expenses,
-        odometers,
-        charging,
-      });
-      toast.success(
-        `Imported ${res.income} income, ${res.expenses} expenses, ${res.odometers} mileage, ${res.vehicles} vehicles.`,
-      );
-      setOpen(false);
-      setFile(null);
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Migration failed");
-    } finally {
-      setBusy(false);
+      data = await readFile(file);
+    } catch {
+      toast.error("Couldn't read that file as a GigFin v1 database.");
+      return;
     }
+    if (
+      data.income.length + data.expenses.length + data.vehicles.length ===
+      0
+    ) {
+      toast.error("No GigFin v1 data found in that file.");
+      return;
+    }
+    await migrate(data, false);
   }
 
   return (
@@ -185,9 +174,21 @@ export function MigrateDialog() {
         </div>
         <DialogFooter>
           <Button onClick={onMigrate} disabled={busy || !file}>
-            {busy ? "Migrating…" : "Migrate"}
+            {busy ? (progress ?? "Migrating…") : "Migrate"}
           </Button>
         </DialogFooter>
+        <ConfirmDialog
+          open={pending !== null}
+          onOpenChange={(o) => {
+            if (!o) setPending(null);
+          }}
+          title="Import into an account that already has data?"
+          description="This account already has income, expenses, mileage or shifts. Importing adds your v1 data again, so anything you migrated before will be duplicated."
+          confirmLabel="Import anyway"
+          onConfirm={async () => {
+            if (pending) await migrate(pending, true);
+          }}
+        />
       </DialogContent>
     </Dialog>
   );

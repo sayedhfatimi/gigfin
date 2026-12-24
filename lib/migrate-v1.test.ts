@@ -1,0 +1,138 @@
+import { describe, expect, it } from "vitest";
+import { chunkLedger, mapV1, type V1Tables, v1Date } from "./migrate-v1";
+
+const empty: V1Tables = {
+  vehicles: [],
+  income: [],
+  expenses: [],
+  odometers: [],
+  charging: [],
+};
+
+describe("mapV1", () => {
+  it("drops rows whose v1 enum values have no v2 equivalent", () => {
+    const out = mapV1({
+      ...empty,
+      vehicles: [
+        { id: 1, label: "Car", vehicle_type: "EV", is_default: 1 },
+        { id: 2, label: "Bike", vehicle_type: "BICYCLE", is_default: 0 },
+      ],
+      expenses: [
+        { expense_type: "parking", amount_minor: 200, paid_at: "2026-01-05" },
+        { expense_type: "snacks", amount_minor: 200, paid_at: "2026-01-05" },
+      ],
+      charging: [
+        { label: "Home", unit_rate_minor: 25, unit_rate_unit: "kwh" },
+        { label: "Odd", unit_rate_minor: 25, unit_rate_unit: "therm" },
+      ],
+    });
+    expect(out.vehicles).toEqual([
+      { oldId: "1", label: "Car", vehicleType: "EV", isDefault: true },
+    ]);
+    expect(out.expenses.map((e) => e.expenseType)).toEqual(["parking"]);
+    expect(out.charging.map((c) => c.label)).toEqual(["Home"]);
+    expect(out.dropped).toBe(3);
+  });
+
+  it("keeps an expense with an unknown unit-rate unit, without the unit", () => {
+    const out = mapV1({
+      ...empty,
+      expenses: [
+        {
+          expense_type: "fuel_charging",
+          amount_minor: 900,
+          paid_at: "2026-01-05",
+          unit_rate_minor: 25,
+          unit_rate_unit: "therm",
+        },
+      ],
+    });
+    expect(out.expenses[0]).toMatchObject({
+      unitRateMinor: 25,
+      unitRateUnit: undefined,
+    });
+  });
+
+  it("maps a NULL end reading to an open reading, not 0 (R4-13)", () => {
+    const out = mapV1({
+      ...empty,
+      odometers: [
+        { date: "2026-01-07", start_reading: 1000, end_reading: null },
+        { date: "2026-01-08", start_reading: 1000, end_reading: 1100 },
+      ],
+    });
+    expect(out.odometers[0].endReading).toBeUndefined();
+    expect(out.odometers[1].endReading).toBe(1100);
+  });
+
+  it("converts v1 income floats to minor units and remaps vehicle ids as strings", () => {
+    const out = mapV1({
+      ...empty,
+      income: [{ platform: "Uber", amount: 12.345, date: "2026-01-10" }],
+      expenses: [
+        {
+          expense_type: "parking",
+          amount_minor: 200,
+          paid_at: "2026-01-05",
+          vehicle_profile_id: 7,
+        },
+      ],
+    });
+    expect(out.income[0].amountMinor).toBe(1235);
+    expect(out.expenses[0].oldVehicleId).toBe("7");
+  });
+});
+
+describe("v1Date", () => {
+  it("keeps the date part of ISO dates and datetimes", () => {
+    expect(v1Date("2026-01-05")).toBe("2026-01-05");
+    expect(v1Date("2026-01-05T10:00:00.000Z")).toBe("2026-01-05");
+    expect(v1Date("2026-01-05 10:00:00")).toBe("2026-01-05");
+  });
+  it("reads numbers as Unix timestamps in seconds or milliseconds", () => {
+    expect(v1Date(1767571200)).toBe("2026-01-05");
+    expect(v1Date(1767571200000)).toBe("2026-01-05");
+  });
+  it("passes anything else through for the server to refuse", () => {
+    expect(v1Date("05/01/2026")).toBe("05/01/2026");
+    expect(v1Date(null)).toBe("");
+  });
+});
+
+describe("chunkLedger", () => {
+  const income = Array.from({ length: 5 }, (_, i) => ({
+    platform: "Uber",
+    amountMinor: i,
+    date: "2026-01-01",
+  }));
+  const odometers = [{ date: "2026-01-01", startReading: 1 }];
+
+  it("splits by row count across tables, keeping every row once", () => {
+    const chunks = chunkLedger(
+      { income, expenses: [], odometers },
+      {
+        maxRows: 2,
+      },
+    );
+    expect(chunks.map((c) => c.income.length + c.odometers.length)).toEqual([
+      2, 2, 2,
+    ]);
+    expect(chunks.flatMap((c) => c.income)).toEqual(income);
+    expect(chunks.at(-1)?.odometers).toEqual(odometers);
+  });
+
+  it("splits by JSON size", () => {
+    const size = JSON.stringify(income[0]).length + 1;
+    const chunks = chunkLedger(
+      { income, expenses: [], odometers: [] },
+      { maxBytes: size * 2 },
+    );
+    expect(chunks).toHaveLength(3);
+  });
+
+  it("returns no chunks for an empty ledger", () => {
+    expect(chunkLedger({ income: [], expenses: [], odometers: [] })).toEqual(
+      [],
+    );
+  });
+});

@@ -9,6 +9,9 @@ export const ERROR_CODES = {
   INVALID_INPUT: "INVALID_INPUT",
   FEATURE_DISABLED: "FEATURE_DISABLED",
   SIGNUP_DISABLED: "SIGNUP_DISABLED",
+  // The action needs the user's explicit go-ahead (e.g. re-running the v1
+  // migration on an account that already has data); retry with confirm.
+  CONFIRM_REQUIRED: "CONFIRM_REQUIRED",
 } as const;
 
 export type ErrorCode = (typeof ERROR_CODES)[keyof typeof ERROR_CODES];

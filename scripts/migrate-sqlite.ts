@@ -1,96 +1,121 @@
 /**
  * One-time SQLite → Convex migration for an existing GigFin (v1) instance.
+ * Operator alternative to Settings → Data → "Migrate from GigFin v1".
  *
  * Usage:
- *   1. Sign up in the new app; note your user id (Settings shows it, or query
- *      api.auth.getCurrentUser).
- *   2. Set a migration secret on the backend:
- *        bunx convex env set MIGRATION_SECRET "$(openssl rand -hex 16)"
- *   3. Run (CONVEX_SELF_HOSTED_URL + ADMIN_KEY come from .env.local):
+ *   1. Sign up in the new app. The import goes into the account you name by
+ *      its sign-in email (or by its user id, if you have it).
+ *   2. Run, with the deployment's admin credentials (CONVEX_SELF_HOSTED_URL and
+ *      CONVEX_SELF_HOSTED_ADMIN_KEY, e.g. from .env.local):
  *        SQLITE_PATH=~/db.sqlite \
- *        MIGRATION_USER_ID=<your-user-id> \
- *        MIGRATION_SECRET=<same-secret> \
+ *        MIGRATION_EMAIL=you@example.com \
  *        bun scripts/migrate-sqlite.ts
+ *      or MIGRATION_USER_ID=<user id> instead of MIGRATION_EMAIL.
+ *   3. If the account already has income, expenses, mileage or shifts, the
+ *      import stops rather than duplicating them; set MIGRATION_CONFIRM=1 to
+ *      import anyway.
+ *
+ * It calls the internal mutations migrate:startForUser (vehicles and charging
+ * vendors) and then migrate:importForUser once per chunk of ledger rows, each
+ * small enough for one command-line argument and one Convex transaction. No
+ * shared secret: internal functions only run with the admin key.
  */
 import { Database } from "bun:sqlite";
-import { $ } from "bun";
+import {
+  chunkLedger,
+  mapV1,
+  V1_QUERIES,
+  type V1Row,
+  type V1Tables,
+} from "../lib/migrate-v1";
 
-type Row = Record<string, unknown>;
+// Each chunk travels as one argv string; Linux caps a single argument at
+// 128 KiB, so stay well under it.
+const MAX_CHUNK_BYTES = 96_000;
+const MAX_CHUNK_ROWS = 1000;
 
 const dbPath = process.env.SQLITE_PATH ?? `${process.env.HOME}/db.sqlite`;
+const email = process.env.MIGRATION_EMAIL;
 const userId = process.env.MIGRATION_USER_ID;
-const secret = process.env.MIGRATION_SECRET;
+const confirm = process.env.MIGRATION_CONFIRM === "1";
 
-if (!userId)
-  throw new Error("Set MIGRATION_USER_ID (your user id in the new app)");
-if (!secret)
-  throw new Error("Set MIGRATION_SECRET (must match the backend env var)");
+if (!email && !userId) {
+  throw new Error(
+    "Set MIGRATION_EMAIL (the new account's sign-in email) or MIGRATION_USER_ID",
+  );
+}
+
+// `convex run <fn> <json>` without a shell; returns the function's result.
+function convexRun(fn: string, args: unknown): unknown {
+  const json = JSON.stringify(args);
+  const proc = Bun.spawnSync(["bunx", "convex", "run", fn, json], {
+    stdout: "pipe",
+    stderr: "inherit",
+  });
+  if (proc.exitCode !== 0) {
+    // convex run has already printed the function's error to stderr.
+    console.error(`Stopped: convex run ${fn} failed.`);
+    process.exit(1);
+  }
+  const out = proc.stdout.toString().trim();
+  return out ? JSON.parse(out) : null;
+}
 
 const db = new Database(dbPath, { readonly: true });
-const all = (sql: string) => db.query(sql).all() as Row[];
-
-const vehicles = all(
-  "SELECT id, label, vehicle_type, is_default FROM vehicle_profiles",
-).map((r) => ({
-  oldId: String(r.id),
-  label: String(r.label),
-  vehicleType: String(r.vehicle_type),
-  isDefault: Boolean(r.is_default),
-}));
-
-const income = all("SELECT platform, amount, date FROM income").map((r) => ({
-  platform: String(r.platform),
-  amountMinor: Math.round((Number(r.amount) || 0) * 100),
-  date: String(r.date),
-}));
-
-const expenses = all(
-  "SELECT expense_type, amount_minor, paid_at, vehicle_profile_id, notes, unit_rate_minor, unit_rate_unit FROM expenses",
-).map((r) => ({
-  expenseType: String(r.expense_type),
-  amountMinor: Number(r.amount_minor),
-  date: String(r.paid_at),
-  oldVehicleId: r.vehicle_profile_id ? String(r.vehicle_profile_id) : undefined,
-  notes: r.notes ? String(r.notes) : undefined,
-  unitRateMinor:
-    r.unit_rate_minor != null ? Number(r.unit_rate_minor) : undefined,
-  unitRateUnit: r.unit_rate_unit ? String(r.unit_rate_unit) : undefined,
-}));
-
-const odometers = all(
-  "SELECT date, start_reading, end_reading, vehicle_profile_id, notes FROM odometers",
-).map((r) => ({
-  date: String(r.date),
-  startReading: Number(r.start_reading),
-  endReading: Number(r.end_reading),
-  oldVehicleId: r.vehicle_profile_id ? String(r.vehicle_profile_id) : undefined,
-  notes: r.notes ? String(r.notes) : undefined,
-}));
-
-const charging = all(
-  "SELECT label, unit_rate_minor, unit_rate_unit FROM charging_vendors",
-).map((r) => ({
-  label: String(r.label),
-  unitRateMinor: Number(r.unit_rate_minor),
-  unitRateUnit: String(r.unit_rate_unit),
-}));
-
+const rows = (sql: string): V1Row[] => {
+  try {
+    return db.query(sql).all() as V1Row[];
+  } catch {
+    return []; // a v1 database without this table
+  }
+};
+const tables = Object.fromEntries(
+  Object.entries(V1_QUERIES).map(([k, sql]) => [k, rows(sql)]),
+) as V1Tables;
 db.close();
 
+const data = mapV1(tables);
 console.log(
-  `Read ${vehicles.length} vehicles, ${income.length} income, ${expenses.length} expenses, ${odometers.length} odometers, ${charging.length} charging vendors.`,
+  `Read ${data.vehicles.length} vehicles, ${data.income.length} income, ${data.expenses.length} expenses, ${data.odometers.length} odometers, ${data.charging.length} charging vendors` +
+    (data.dropped > 0
+      ? ` (${data.dropped} rows dropped: unknown v1 types).`
+      : "."),
 );
 
-const payload = JSON.stringify({
-  secret,
-  userId,
-  vehicles,
-  income,
-  expenses,
-  odometers,
-  charging,
-});
+console.log("Importing vehicles and charging vendors…");
+const start = convexRun("migrate:startForUser", {
+  ...(email ? { email } : { userId }),
+  vehicles: data.vehicles,
+  charging: data.charging,
+  confirm,
+}) as {
+  userId: string;
+  vehicleIds: { oldId: string; id: string }[];
+  vehicles: number;
+  charging: number;
+  skipped: number;
+};
 
-console.log("Importing into Convex…");
-await $`bunx convex run migrate:importForUser ${payload}`;
-console.log("Done.");
+const chunks = chunkLedger(data, {
+  maxRows: MAX_CHUNK_ROWS,
+  maxBytes: MAX_CHUNK_BYTES,
+});
+const total = { income: 0, expenses: 0, odometers: 0 };
+let skipped = start.skipped + data.dropped;
+for (const [i, chunk] of chunks.entries()) {
+  console.log(`Importing ledger chunk ${i + 1} of ${chunks.length}…`);
+  const res = convexRun("migrate:importForUser", {
+    userId: start.userId,
+    vehicleIds: start.vehicleIds,
+    ...chunk,
+  }) as typeof total & { skipped: number };
+  total.income += res.income;
+  total.expenses += res.expenses;
+  total.odometers += res.odometers;
+  skipped += res.skipped;
+}
+
+console.log(
+  `Done: ${total.income} income, ${total.expenses} expenses, ${total.odometers} odometers, ${start.vehicles} vehicles, ${start.charging} charging vendors` +
+    (skipped > 0 ? `; skipped ${skipped} invalid rows.` : "."),
+);
