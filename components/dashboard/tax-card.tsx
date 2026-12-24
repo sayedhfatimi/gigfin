@@ -10,6 +10,7 @@ import {
 import { formatMoney } from "@/lib/format";
 import {
   computeTaxableProfit,
+  type DatedMiles,
   estimateTax,
   type TaxJurisdiction,
 } from "@/lib/tax";
@@ -35,28 +36,32 @@ function Row({
   );
 }
 
+// `taxYear` is the year the tax year starts in (UK 2026 = 2026/27; US the
+// calendar year); the figures passed in must cover that tax year.
 export function TaxCard({
   jurisdiction,
   currency,
-  year,
+  taxYear,
   incomeMinor,
   byCategory,
   miles,
 }: {
   jurisdiction: TaxJurisdiction;
   currency: string;
-  year: number;
+  taxYear: number;
   incomeMinor: number;
   byCategory: { expenseType: string; amountMinor: number }[];
-  miles: number;
+  miles: readonly DatedMiles[];
 }) {
   const breakdown = computeTaxableProfit({
     jurisdiction,
+    taxYear,
     incomeMinor,
     byCategory,
     miles,
   });
-  const est = estimateTax(jurisdiction, breakdown.taxableProfitMinor, year);
+  const est = estimateTax(jurisdiction, breakdown.taxableProfitMinor, taxYear);
+  const notes = [...new Set([...est.notes, ...breakdown.mileageNotes])];
 
   return (
     <Card>
@@ -76,6 +81,12 @@ export function TaxCard({
           label={est.secondaryLabel}
           value={formatMoney(est.secondaryTaxMinor, currency)}
         />
+        {est.additionalMedicareMinor > 0 && (
+          <Row
+            label="Additional Medicare tax"
+            value={formatMoney(est.additionalMedicareMinor, currency)}
+          />
+        )}
         <div className="my-2 border-t" />
         <Row
           strong
@@ -92,15 +103,27 @@ export function TaxCard({
             value={`excluded ${formatMoney(breakdown.nonDeductibleMinor, currency)}`}
           />
         )}
+        {est.qbiDeductionMinor > 0 && (
+          <p className="pt-2 text-muted-foreground text-xs">
+            Includes a {formatMoney(est.qbiDeductionMinor, currency)} qualified
+            business income (QBI) deduction.
+          </p>
+        )}
         {breakdown.mileageAllowanceMinor > 0 && (
           <p className="pt-2 text-muted-foreground text-xs">
-            Mileage allowance on {Math.round(miles).toLocaleString()} mi:{" "}
+            Mileage allowance on{" "}
+            {Math.round(breakdown.businessMiles).toLocaleString()} mi:{" "}
             {formatMoney(breakdown.mileageAllowanceMinor, currency)} —{" "}
             {breakdown.vehicleMethod === "mileage"
               ? "applied in place of actual vehicle costs."
               : "not applied; actual vehicle costs are more beneficial."}
           </p>
         )}
+        {notes.map((note) => (
+          <p key={note} className="text-muted-foreground text-xs">
+            {note}
+          </p>
+        ))}
         <p className="text-muted-foreground text-xs">
           Simplified estimate — not tax advice.
         </p>
