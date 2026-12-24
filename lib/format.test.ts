@@ -25,6 +25,44 @@ describe("parseMoneyToMinor", () => {
   it("returns null for non-numeric input", () => {
     expect(parseMoneyToMinor("abc")).toBeNull();
     expect(parseMoneyToMinor("")).toBeNull();
+    expect(parseMoneyToMinor("-")).toBeNull();
+    expect(parseMoneyToMinor(".")).toBeNull();
+  });
+
+  it("keeps sub-penny and negative inputs working", () => {
+    expect(parseMoneyToMinor("0.245")).toBe(25);
+    expect(parseMoneyToMinor("-12.50")).toBe(-1250);
+    expect(parseMoneyToMinor(".5")).toBe(50);
+    expect(parseMoneyToMinor("12.")).toBe(1200);
+  });
+
+  it("reads a single comma followed by 1-2 digits as the decimal point", () => {
+    expect(parseMoneyToMinor("12,50")).toBe(1250);
+    expect(parseMoneyToMinor("12,5")).toBe(1250);
+    expect(parseMoneyToMinor("€0,99")).toBe(99);
+    expect(parseMoneyToMinor(",5")).toBe(50);
+    expect(parseMoneyToMinor("-3,20")).toBe(-320);
+  });
+
+  it("reads dot-grouped thousands with a decimal comma", () => {
+    expect(parseMoneyToMinor("1.234,56")).toBe(123456);
+    expect(parseMoneyToMinor("€ 12.345.678,9")).toBe(1234567890);
+  });
+
+  it("reads comma-grouped thousands", () => {
+    expect(parseMoneyToMinor("1,234")).toBe(123400);
+    expect(parseMoneyToMinor("1,234,567.5")).toBe(123456750);
+  });
+
+  it("rejects ambiguous or malformed separators", () => {
+    expect(parseMoneyToMinor("1,2,3")).toBeNull();
+    expect(parseMoneyToMinor("1,23,45")).toBeNull();
+    expect(parseMoneyToMinor("12,345,6")).toBeNull();
+    expect(parseMoneyToMinor("1,5.0")).toBeNull();
+    expect(parseMoneyToMinor("1.234.56")).toBeNull();
+    expect(parseMoneyToMinor("12,3456")).toBeNull();
+    expect(parseMoneyToMinor("1.2,50")).toBeNull();
+    expect(parseMoneyToMinor("1-2")).toBeNull();
   });
 });
 
