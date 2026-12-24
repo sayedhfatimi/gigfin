@@ -1,0 +1,47 @@
+// Pure helpers for the Security card's two-factor flows.
+
+type SessionState = {
+  isPending: boolean;
+  data:
+    | { user?: { twoFactorEnabled?: boolean | null } | null }
+    | null
+    | undefined;
+};
+
+// Which 2FA action to offer. Nothing until the session has resolved: while
+// useSession() is loading, `twoFactorEnabled` reads as false, and Better
+// Auth's /two-factor/enable replaces an existing secret and backup codes
+// (R4-02).
+export function twoFactorAction(
+  session: SessionState,
+): "loading" | "enable" | "disable" {
+  const user = session.data?.user;
+  if (session.isPending || !user) return "loading";
+  return user.twoFactorEnabled ? "disable" : "enable";
+}
+
+// The base32 secret in an `otpauth://totp/...?secret=...` URI, for typing into
+// an authenticator on the same phone (R4-15).
+export function totpSetupKey(uri: string): string | null {
+  const match = /[?&]secret=([^&#]+)/i.exec(uri);
+  if (!match) return null;
+  try {
+    return decodeURIComponent(match[1]);
+  } catch {
+    return null;
+  }
+}
+
+export function formatSetupKey(secret: string): string {
+  return secret.replace(/(.{4})(?=.)/g, "$1 ");
+}
+
+export function backupCodesText(codes: readonly string[]): string {
+  return [
+    "GigFin backup codes",
+    "Each code signs you in once if you lose your authenticator.",
+    "",
+    ...codes,
+    "",
+  ].join("\n");
+}

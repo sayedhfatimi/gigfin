@@ -1,11 +1,11 @@
 "use client";
 
 import { REGEXP_ONLY_DIGITS } from "input-otp";
-import { KeyRound, ShieldCheck } from "lucide-react";
+import { Copy, Download, KeyRound, ShieldCheck } from "lucide-react";
 import { type FormEvent, useState } from "react";
 import QRCode from "react-qr-code";
 import { toast } from "sonner";
-import { Button } from "@/components/ui/button";
+import { Button, buttonVariants } from "@/components/ui/button";
 import {
   Card,
   CardContent,
@@ -30,12 +30,22 @@ import {
   InputOTPSlot,
 } from "@/components/ui/input-otp";
 import { Label } from "@/components/ui/label";
+import { Skeleton } from "@/components/ui/skeleton";
 import { authClient } from "@/lib/auth-client";
+import { downloadText } from "@/lib/csv";
 import { userMessage } from "@/lib/errors";
+import {
+  backupCodesText,
+  formatSetupKey,
+  totpSetupKey,
+  twoFactorAction,
+} from "@/lib/two-factor";
 
 export function SecurityCard() {
-  const { data: session } = authClient.useSession();
-  const twoFactorEnabled = Boolean(session?.user?.twoFactorEnabled);
+  // Offer a 2FA action only once the session has resolved: while it loads,
+  // twoFactorEnabled reads false and Enable would replace an existing secret
+  // (R4-02).
+  const action = twoFactorAction(authClient.useSession());
 
   return (
     <Card>
@@ -56,12 +66,29 @@ export function SecurityCard() {
           icon={<ShieldCheck className="size-4 text-muted-foreground" />}
           title="Two-factor authentication"
           subtitle={
-            twoFactorEnabled
-              ? "Enabled — an authenticator code is required at sign-in."
-              : "Add a TOTP authenticator app for extra security."
+            action === "loading"
+              ? "Checking…"
+              : action === "disable"
+                ? "Enabled — an authenticator code is required at sign-in."
+                : "Add a TOTP authenticator app for extra security."
           }
-          badge={twoFactorEnabled ? "On" : "Off"}
-          action={<TwoFactorDialog enabled={twoFactorEnabled} />}
+          badge={
+            action === "loading"
+              ? undefined
+              : action === "disable"
+                ? "On"
+                : "Off"
+          }
+          action={
+            action === "loading" ? (
+              <Skeleton className="h-7 w-16" />
+            ) : (
+              <div className="flex items-center gap-2">
+                {action === "disable" && <BackupCodesDialog />}
+                <TwoFactorDialog enabled={action === "disable"} />
+              </div>
+            )
+          }
         />
       </CardContent>
     </Card>
@@ -135,6 +162,8 @@ function ChangePasswordDialog() {
         setNext("");
         setConfirm("");
       }
+    } catch (err) {
+      toast.error(userMessage(err, "Failed to change password"));
     } finally {
       setBusy(false);
     }
@@ -218,6 +247,20 @@ function TwoFactorDialog({ enabled }: { enabled: boolean }) {
     e.preventDefault();
     setBusy(true);
     try {
+      // Enabling again would silently replace the secret and backup codes, so
+      // re-check the server's view first and refuse if 2FA is already on
+      // (R4-02).
+      const fresh = await authClient.getSession({
+        query: { disableCookieCache: true },
+      });
+      if (fresh.error || !fresh.data) {
+        toast.error("Couldn't check your account. Try again.");
+        return;
+      }
+      if (fresh.data.user.twoFactorEnabled) {
+        toast.error("Two-factor is already on. Reload the page to manage it.");
+        return;
+      }
       const res = await authClient.twoFactor.enable({ password });
       if (res.error || !res.data) {
         toast.error(res.error?.message ?? "Failed to start setup");
@@ -227,6 +270,8 @@ function TwoFactorDialog({ enabled }: { enabled: boolean }) {
           backupCodes: res.data.backupCodes,
         });
       }
+    } catch (err) {
+      toast.error(userMessage(err, "Failed to start setup"));
     } finally {
       setBusy(false);
     }
@@ -299,7 +344,7 @@ function TwoFactorDialog({ enabled }: { enabled: boolean }) {
             {enabled
               ? "Enter your password to turn off 2FA."
               : setup
-                ? "Scan the QR with your authenticator, then enter a code."
+                ? "Scan the QR with your authenticator (or enter the setup key), then enter a code."
                 : "Confirm your password to begin setup."}
           </DialogDescription>
         </DialogHeader>
@@ -318,13 +363,10 @@ function TwoFactorDialog({ enabled }: { enabled: boolean }) {
             <div className="flex justify-center rounded-lg border bg-white p-4">
               <QRCode value={setup.totpURI} size={160} />
             </div>
+            <SetupKey totpURI={setup.totpURI} />
             <div className="space-y-1.5">
               <Label>Backup codes</Label>
-              <div className="grid grid-cols-2 gap-1.5 rounded-md border p-2 font-mono text-xs">
-                {setup.backupCodes.map((c) => (
-                  <span key={c}>{c}</span>
-                ))}
-              </div>
+              <BackupCodesList codes={setup.backupCodes} />
               <p className="text-muted-foreground text-xs">
                 Save these somewhere safe — they let you sign in if you lose
                 your device.
@@ -394,5 +436,159 @@ function PasswordField({
         onChange={(e) => onChange(e.target.value)}
       />
     </div>
+  );
+}
+
+async function copyText(text: string, what: string) {
+  try {
+    await navigator.clipboard.writeText(text);
+    toast.success(`${what} copied`);
+  } catch {
+    toast.error(`Couldn't copy the ${what.toLowerCase()}. Select it instead.`);
+  }
+}
+
+// The secret behind the QR code, for an authenticator on the same phone that
+// can't scan it (R4-15): typed by hand, or opened via the otpauth:// link.
+function SetupKey({ totpURI }: { totpURI: string }) {
+  const secret = totpSetupKey(totpURI);
+  if (!secret) return null;
+  return (
+    <div className="space-y-1.5">
+      <Label>Can&apos;t scan? Setup key</Label>
+      <div className="flex items-center gap-2">
+        <code className="flex-1 select-all break-all rounded-md border px-2 py-1.5 font-mono text-xs">
+          {formatSetupKey(secret)}
+        </code>
+        <Button
+          type="button"
+          variant="outline"
+          size="icon-sm"
+          aria-label="Copy setup key"
+          onClick={() => copyText(secret, "Setup key")}
+        >
+          <Copy className="size-4" />
+        </Button>
+      </div>
+      <a
+        href={totpURI}
+        className={buttonVariants({ variant: "link", size: "sm" })}
+      >
+        Open in authenticator app
+      </a>
+    </div>
+  );
+}
+
+function BackupCodesList({ codes }: { codes: string[] }) {
+  return (
+    <div className="space-y-2">
+      <div className="grid grid-cols-2 gap-1.5 rounded-md border p-2 font-mono text-xs">
+        {codes.map((c) => (
+          <span key={c}>{c}</span>
+        ))}
+      </div>
+      <div className="flex gap-2">
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          onClick={() => copyText(codes.join("\n"), "Backup codes")}
+        >
+          <Copy className="size-4" />
+          Copy
+        </Button>
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          onClick={() =>
+            downloadText(
+              "gigfin-backup-codes.txt",
+              backupCodesText(codes),
+              "text/plain;charset=utf-8",
+            )
+          }
+        >
+          <Download className="size-4" />
+          Download
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+// Replace the backup codes behind a password prompt (R4-16). Better Auth
+// stores them encrypted, so new ones are generated rather than shown again.
+function BackupCodesDialog() {
+  const [open, setOpen] = useState(false);
+  const [password, setPassword] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [codes, setCodes] = useState<string[] | null>(null);
+
+  async function regenerate(e: FormEvent) {
+    e.preventDefault();
+    setBusy(true);
+    try {
+      const res = await authClient.twoFactor.generateBackupCodes({ password });
+      if (res.error || !res.data) {
+        toast.error(res.error?.message ?? "Failed to generate backup codes");
+      } else {
+        setCodes(res.data.backupCodes);
+        setPassword("");
+      }
+    } catch (err) {
+      toast.error(userMessage(err, "Failed to generate backup codes"));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Dialog
+      open={open}
+      onOpenChange={(o) => {
+        setOpen(o);
+        if (!o) {
+          setPassword("");
+          setCodes(null);
+        }
+      }}
+    >
+      <DialogTrigger
+        render={
+          <Button variant="outline" size="sm">
+            Backup codes
+          </Button>
+        }
+      />
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>Regenerate backup codes</DialogTitle>
+          <DialogDescription>
+            {codes
+              ? "Your new backup codes. The old ones no longer work."
+              : "New codes replace your current ones, which stop working. Confirm your password to continue."}
+          </DialogDescription>
+        </DialogHeader>
+        {codes ? (
+          <div className="space-y-4">
+            <BackupCodesList codes={codes} />
+            <DialogFooter>
+              <Button onClick={() => setOpen(false)}>Done</Button>
+            </DialogFooter>
+          </div>
+        ) : (
+          <form onSubmit={regenerate} className="space-y-4">
+            <PasswordField value={password} onChange={setPassword} />
+            <DialogFooter>
+              <Button type="submit" disabled={busy}>
+                {busy ? "Generating…" : "Regenerate codes"}
+              </Button>
+            </DialogFooter>
+          </form>
+        )}
+      </DialogContent>
+    </Dialog>
   );
 }
