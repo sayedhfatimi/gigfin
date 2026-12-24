@@ -22,7 +22,8 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { api } from "@/convex/_generated/api";
 import { UNIT_RATE_UNITS } from "@/convex/lib/constants";
 import { userMessage } from "@/lib/errors";
-import { formatMoney, parseMoneyToMinor } from "@/lib/format";
+import { parseUnitRate } from "@/lib/expense-input";
+import { formatMoney } from "@/lib/format";
 
 const UNIT_LABELS: Record<(typeof UNIT_RATE_UNITS)[number], string> = {
   kwh: "kWh",
@@ -111,11 +112,16 @@ function ChargingForm({ onDone }: { onDone: () => void }) {
 
   async function onSubmit(e: FormEvent) {
     e.preventDefault();
-    const unitRateMinor = parseMoneyToMinor(rate);
-    if (!label.trim() || unitRateMinor === null) {
-      toast.error("Enter a label and rate.");
+    if (!label.trim()) {
+      toast.error("Enter a label.");
       return;
     }
+    const parsedRate = parseUnitRate(rate);
+    if (!parsedRate.ok) {
+      toast.error(parsedRate.message);
+      return;
+    }
+    const unitRateMinor = parsedRate.minor;
     setBusy(true);
     try {
       await add({ label: label.trim(), unitRateMinor, unitRateUnit: unit });
