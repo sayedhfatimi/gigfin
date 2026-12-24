@@ -5,7 +5,7 @@
 // currency codes. Negative expense and recurring amounts are rejected.
 import { beforeEach, describe, expect, it } from "vitest";
 import { api } from "./_generated/api";
-import { expectInvalidArgs, setup, stubAuth } from "./test.helpers";
+import { expectCode, expectInvalidArgs, setup, stubAuth } from "./test.helpers";
 
 beforeEach(stubAuth);
 
@@ -273,6 +273,64 @@ describe("money and date contracts on every write path", () => {
       );
     },
   );
+
+  it("a stored negative expense explains how to save it", async () => {
+    const { t, as } = setup();
+    const id = await t.run((ctx) =>
+      ctx.db.insert("expenses", {
+        userId: U,
+        expenseType: "parking",
+        amountMinor: -2000,
+        date: "2026-01-01",
+        createdAt: 0,
+        updatedAt: 0,
+      }),
+    );
+    const edit = (amountMinor: number) =>
+      as(U).mutation(api.expenses.update, {
+        id,
+        expenseType: "parking",
+        amountMinor,
+        date: "2026-01-02",
+      });
+    const err = await edit(-2000).catch((e) => e);
+    expect(err.data).toEqual({
+      code: "INVALID_INPUT",
+      message: "Amounts can't be negative: change the amount to save.",
+    });
+    await edit(2000);
+    expect((await t.run((ctx) => ctx.db.get(id)))?.amountMinor).toBe(2000);
+  });
+
+  it("an unchanged fractional rate snapshot doesn't block an edit", async () => {
+    const { t, as } = setup();
+    const id = await t.run((ctx) =>
+      ctx.db.insert("expenses", {
+        userId: U,
+        expenseType: "fuel_charging",
+        amountMinor: 900,
+        date: "2026-01-01",
+        unitRateMinor: 7.5,
+        unitRateUnit: "kwh",
+        createdAt: 0,
+        updatedAt: 0,
+      }),
+    );
+    const edit = (unitRateMinor: number) =>
+      as(U).mutation(api.expenses.update, {
+        id,
+        expenseType: "fuel_charging",
+        amountMinor: 1000,
+        date: "2026-01-01",
+        unitRateMinor,
+        unitRateUnit: "kwh",
+      });
+    await edit(7.5);
+    expect((await t.run((ctx) => ctx.db.get(id)))?.amountMinor).toBe(1000);
+    await expectCode(edit(8.5), "INVALID_INPUT");
+    await edit(8);
+    expect((await t.run((ctx) => ctx.db.get(id)))?.unitRateMinor).toBe(8);
+  });
 
   it("valid writes still succeed", async () => {
     const { t, as } = setup();

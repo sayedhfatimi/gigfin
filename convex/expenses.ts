@@ -1,7 +1,10 @@
 import { zid } from "convex-helpers/server/zod";
+import { z } from "zod";
+import { minorUnits } from "../lib/schemas/common";
 import { expenseFields } from "../lib/schemas/expense";
 import type { Id } from "./_generated/dataModel";
 import type { QueryCtx } from "./_generated/server";
+import { appError, ERROR_CODES } from "./lib/errors";
 import { authedMutation, authedQueryV } from "./lib/functions";
 import { requireOwner } from "./lib/owner";
 
@@ -56,10 +59,42 @@ export const add = authedMutation({
   },
 });
 
+// Rows stored before the contracts were enforced can hold a negative amount or
+// a fractional unit-rate snapshot, which the edit form sends back as loaded.
+// update checks those two fields itself: a negative amount gets a message
+// saying what to change, and an unchanged legacy snapshot is accepted so the
+// expense stays editable.
 export const update = authedMutation({
-  args: { id: zid("expenses"), ...fields },
+  args: {
+    id: zid("expenses"),
+    ...fields,
+    amountMinor: z.number().finite(),
+    unitRateMinor: z.number().finite().optional(),
+  },
   handler: async (ctx, args) => {
     const existing = requireOwner(ctx.userId, await ctx.db.get(args.id));
+    if (args.amountMinor < 0) {
+      throw appError(
+        ERROR_CODES.INVALID_INPUT,
+        "Amounts can't be negative: change the amount to save.",
+      );
+    }
+    if (!minorUnits.safeParse(args.amountMinor).success) {
+      throw appError(
+        ERROR_CODES.INVALID_INPUT,
+        "Amounts are whole minor units (pence/cents).",
+      );
+    }
+    if (
+      args.unitRateMinor !== undefined &&
+      args.unitRateMinor !== existing.unitRateMinor &&
+      !minorUnits.safeParse(args.unitRateMinor).success
+    ) {
+      throw appError(
+        ERROR_CODES.INVALID_INPUT,
+        "Unit rates are whole, non-negative minor units (pence/cents).",
+      );
+    }
     await assertOwnedVehicle(ctx, ctx.userId, args.vehicleId);
     const { id, ...rest } = args;
     // A vendor deleted before vendor deletes cleared their expenses can still

@@ -35,13 +35,20 @@ const vehicleRow = z.object({
   vehicleType: z.enum(VEHICLE_TYPES),
   isDefault: z.boolean(),
 });
+// v1 could store fractional unit rates (e.g. 7.5p/kWh); round them to whole
+// minor units rather than dropping the row.
+const roundedRate = z.preprocess(
+  (n) => (typeof n === "number" && Number.isFinite(n) ? Math.round(n) : n),
+  minorUnits,
+);
 const chargingRow = z.object({
   label: z.string().trim().min(1).max(80),
-  unitRateMinor: minorUnits,
+  unitRateMinor: roundedRate,
   unitRateUnit: z.enum(UNIT_RATE_UNITS),
 });
 const expenseRow = z.object({
   ...expenseFields,
+  unitRateMinor: roundedRate.optional(),
   oldVehicleId: z.string().optional(),
 });
 const odometerRow = odometerImportRowSchema.and(
