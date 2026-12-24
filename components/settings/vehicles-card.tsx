@@ -21,6 +21,7 @@ import { Label } from "@/components/ui/label";
 import { Skeleton } from "@/components/ui/skeleton";
 import { api } from "@/convex/_generated/api";
 import { VEHICLE_TYPES } from "@/convex/lib/constants";
+import { userMessage } from "@/lib/errors";
 
 const typeLabel = (t: (typeof VEHICLE_TYPES)[number]) =>
   t === "EV" ? "EV" : t[0] + t.slice(1).toLowerCase();
@@ -90,7 +91,9 @@ export function VehiclesCard() {
                           label: v.label,
                           vehicleType: v.vehicleType,
                           isDefault: true,
-                        }).catch(() => toast.error("Failed to update"))
+                        }).catch((err) =>
+                          toast.error(userMessage(err, "Failed to update")),
+                        )
                       }
                     >
                       <Star className="size-4 text-muted-foreground" />
@@ -101,8 +104,8 @@ export function VehiclesCard() {
                     description="Expenses, mileage and shifts linked to it will be unlinked."
                     confirmLabel="Delete"
                     onConfirm={() =>
-                      remove({ id: v._id }).catch(() =>
-                        toast.error("Failed to delete"),
+                      remove({ id: v._id }).catch((err) =>
+                        toast.error(userMessage(err, "Failed to delete")),
                       )
                     }
                     trigger={
@@ -141,7 +144,7 @@ function VehicleForm({ onDone }: { onDone: () => void }) {
       await add({ label: label.trim(), vehicleType, isDefault });
       onDone();
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Failed to add");
+      toast.error(userMessage(err, "Failed to add"));
     } finally {
       setBusy(false);
     }

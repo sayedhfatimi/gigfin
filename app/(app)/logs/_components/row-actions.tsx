@@ -6,6 +6,7 @@ import { toast } from "sonner";
 import { AddDialog } from "@/components/add-dialog";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { Button } from "@/components/ui/button";
+import { userMessage } from "@/lib/errors";
 
 export function DeleteButton({
   onDelete,
@@ -17,7 +18,11 @@ export function DeleteButton({
       title="Delete this entry?"
       description="This can't be undone."
       confirmLabel="Delete"
-      onConfirm={() => onDelete().catch(() => toast.error("Failed to delete"))}
+      onConfirm={() =>
+        onDelete().catch((err) =>
+          toast.error(userMessage(err, "Failed to delete")),
+        )
+      }
       trigger={
         <Button variant="ghost" size="icon" aria-label="Delete">
           <Trash2 className="size-4 text-muted-foreground" />

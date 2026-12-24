@@ -6,6 +6,7 @@ import { toast } from "sonner";
 import { AddDialog } from "@/components/add-dialog";
 import { Button } from "@/components/ui/button";
 import { api } from "@/convex/_generated/api";
+import { userMessage } from "@/lib/errors";
 import { localDateISO, localNowMinutes } from "@/lib/format";
 import { ShiftForm } from "./forms/shift-form";
 
@@ -24,11 +25,7 @@ export function ShiftActions() {
           onClick={() =>
             start({ date: localDateISO(), startMinutes: localNowMinutes() })
               .then(() => toast.success("Shift started"))
-              .catch((err) =>
-                toast.error(
-                  err instanceof Error ? err.message : "Failed to start",
-                ),
-              )
+              .catch((err) => toast.error(userMessage(err, "Failed to start")))
           }
         >
           <Play className="size-4" />

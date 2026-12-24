@@ -21,6 +21,7 @@ import {
 import { Skeleton } from "@/components/ui/skeleton";
 import { api } from "@/convex/_generated/api";
 import { EXPENSE_TYPES, RECURRING_CADENCES } from "@/convex/lib/constants";
+import { userMessage } from "@/lib/errors";
 import {
   formatDate,
   formatMoney,
@@ -105,7 +106,9 @@ export function RecurringSheet({ currency }: { currency: string }) {
                           setActive({
                             id: r._id,
                             active: e.target.checked,
-                          }).catch(() => toast.error("Failed to update"))
+                          }).catch((err) =>
+                            toast.error(userMessage(err, "Failed to update")),
+                          )
                         }
                       />
                       Active
@@ -115,8 +118,8 @@ export function RecurringSheet({ currency }: { currency: string }) {
                       description="Already-logged entries are kept; no new ones will be created."
                       confirmLabel="Delete"
                       onConfirm={() =>
-                        remove({ id: r._id }).catch(() =>
-                          toast.error("Failed to delete"),
+                        remove({ id: r._id }).catch((err) =>
+                          toast.error(userMessage(err, "Failed to delete")),
                         )
                       }
                       trigger={
@@ -161,7 +164,7 @@ function RecurringForm() {
       setAmount("");
       toast.success("Recurring expense added");
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Failed to add");
+      toast.error(userMessage(err, "Failed to add"));
     } finally {
       setBusy(false);
     }

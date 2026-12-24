@@ -31,6 +31,7 @@ import {
 } from "@/components/ui/input-otp";
 import { Label } from "@/components/ui/label";
 import { authClient } from "@/lib/auth-client";
+import { userMessage } from "@/lib/errors";
 
 export function SecurityCard() {
   const { data: session } = authClient.useSession();
@@ -246,7 +247,7 @@ function TwoFactorDialog({ enabled }: { enabled: boolean }) {
         window.location.reload();
       }
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Unexpected error");
+      toast.error(userMessage(err, "Unexpected error"));
       setBusy(false);
     }
   }
@@ -269,7 +270,7 @@ function TwoFactorDialog({ enabled }: { enabled: boolean }) {
         window.location.reload();
       }
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Unexpected error");
+      toast.error(userMessage(err, "Unexpected error"));
       setBusy(false);
     }
   }

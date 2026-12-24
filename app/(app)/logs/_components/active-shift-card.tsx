@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { api } from "@/convex/_generated/api";
 import type { Doc } from "@/convex/_generated/dataModel";
+import { userMessage } from "@/lib/errors";
 import { formatDuration, localNowMinutes, minutesToTime } from "@/lib/format";
 
 // The in-progress shift, with a live elapsed timer and one-tap End.
@@ -36,7 +37,9 @@ export function ActiveShiftCard({ shift }: { shift: Doc<"shifts"> }) {
           onClick={() =>
             end({ id: shift._id, endMinutes: localNowMinutes() })
               .then(() => toast.success("Shift ended"))
-              .catch(() => toast.error("Failed to end shift"))
+              .catch((err) =>
+                toast.error(userMessage(err, "Failed to end shift")),
+              )
           }
         >
           End shift

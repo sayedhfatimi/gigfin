@@ -21,6 +21,7 @@ import { Label } from "@/components/ui/label";
 import { Skeleton } from "@/components/ui/skeleton";
 import { api } from "@/convex/_generated/api";
 import { UNIT_RATE_UNITS } from "@/convex/lib/constants";
+import { userMessage } from "@/lib/errors";
 import { formatMoney, parseMoneyToMinor } from "@/lib/format";
 
 const UNIT_LABELS: Record<(typeof UNIT_RATE_UNITS)[number], string> = {
@@ -80,8 +81,8 @@ export function ChargingCard({ currency }: { currency: string }) {
                   description="Saved rates won't affect expenses you've already logged."
                   confirmLabel="Delete"
                   onConfirm={() =>
-                    remove({ id: vendor._id }).catch(() =>
-                      toast.error("Failed to delete"),
+                    remove({ id: vendor._id }).catch((err) =>
+                      toast.error(userMessage(err, "Failed to delete")),
                     )
                   }
                   trigger={
@@ -120,7 +121,7 @@ function ChargingForm({ onDone }: { onDone: () => void }) {
       await add({ label: label.trim(), unitRateMinor, unitRateUnit: unit });
       onDone();
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Failed to add");
+      toast.error(userMessage(err, "Failed to add"));
     } finally {
       setBusy(false);
     }

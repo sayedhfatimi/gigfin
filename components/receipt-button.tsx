@@ -8,6 +8,7 @@ import { ConfirmDialog } from "@/components/confirm-dialog";
 import { Button } from "@/components/ui/button";
 import { api } from "@/convex/_generated/api";
 import type { Id } from "@/convex/_generated/dataModel";
+import { userMessage } from "@/lib/errors";
 
 // Per-expense receipt attachment using self-hosted Convex file storage.
 export function ReceiptButton({ expenseId }: { expenseId: Id<"expenses"> }) {
@@ -37,8 +38,8 @@ export function ReceiptButton({ expenseId }: { expenseId: Id<"expenses"> }) {
       const { storageId } = (await res.json()) as { storageId: Id<"_storage"> };
       await attach({ expenseId, storageId, mime: file.type });
       toast.success("Receipt attached");
-    } catch {
-      toast.error("Receipt upload failed");
+    } catch (err) {
+      toast.error(userMessage(err, "Receipt upload failed"));
     } finally {
       setBusy(false);
     }
@@ -75,8 +76,8 @@ export function ReceiptButton({ expenseId }: { expenseId: Id<"expenses"> }) {
         confirmLabel="Remove"
         onConfirm={async () => {
           if (pendingRemove) {
-            await remove({ id: pendingRemove }).catch(() =>
-              toast.error("Failed to remove"),
+            await remove({ id: pendingRemove }).catch((err) =>
+              toast.error(userMessage(err, "Failed to remove")),
             );
           }
           setPendingRemove(null);

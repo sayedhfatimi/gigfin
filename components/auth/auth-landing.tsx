@@ -24,6 +24,7 @@ import {
 } from "@/components/ui/input-otp";
 import { Label } from "@/components/ui/label";
 import { authClient } from "@/lib/auth-client";
+import { userMessage } from "@/lib/errors";
 
 export function AuthLanding({ signupEnabled }: { signupEnabled: boolean }) {
   const { isAuthenticated } = useConvexAuth();
@@ -74,7 +75,7 @@ export function AuthLanding({ signupEnabled }: { signupEnabled: boolean }) {
         router.replace("/dashboard");
       }
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Unexpected error");
+      toast.error(userMessage(err, "Unexpected error"));
     } finally {
       setBusy(false);
     }
@@ -94,7 +95,7 @@ export function AuthLanding({ signupEnabled }: { signupEnabled: boolean }) {
         router.replace("/dashboard");
       }
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Unexpected error");
+      toast.error(userMessage(err, "Unexpected error"));
     } finally {
       setBusy(false);
     }

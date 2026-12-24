@@ -21,6 +21,7 @@ import { Label } from "@/components/ui/label";
 import { Skeleton } from "@/components/ui/skeleton";
 import { api } from "@/convex/_generated/api";
 import { EXPENSE_TYPES } from "@/convex/lib/constants";
+import { userMessage } from "@/lib/errors";
 import {
   formatMoney,
   parseMoneyToMinor,
@@ -90,8 +91,8 @@ export function BudgetsCard({ currency }: { currency: string }) {
                         title="Delete this budget?"
                         confirmLabel="Delete"
                         onConfirm={() =>
-                          remove({ id: b._id }).catch(() =>
-                            toast.error("Failed to delete"),
+                          remove({ id: b._id }).catch((err) =>
+                            toast.error(userMessage(err, "Failed to delete")),
                           )
                         }
                         trigger={
@@ -147,7 +148,7 @@ function BudgetForm({ onDone }: { onDone: () => void }) {
       });
       onDone();
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Failed to add");
+      toast.error(userMessage(err, "Failed to add"));
     } finally {
       setBusy(false);
     }
