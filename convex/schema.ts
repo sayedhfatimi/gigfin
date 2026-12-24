@@ -39,9 +39,7 @@ export default defineSchema({
     amountMinor: v.number(),
     date: v.string(),
     createdAt: v.number(),
-  })
-    .index("by_user_date", ["userId", "date"])
-    .index("by_user_platform", ["userId", "platform"]),
+  }).index("by_user_date", ["userId", "date"]),
 
   expenses: defineTable({
     userId: v.string(),
@@ -60,8 +58,8 @@ export default defineSchema({
     updatedAt: v.number(),
   })
     .index("by_user_date", ["userId", "date"])
-    .index("by_user_type", ["userId", "expenseType"])
-    .index("by_vehicle_date", ["vehicleId", "date"]),
+    .index("by_vehicle_date", ["vehicleId", "date"])
+    .index("by_vendor", ["vendorId"]),
 
   vehicles: defineTable({
     userId: v.string(),
@@ -107,7 +105,9 @@ export default defineSchema({
     notes: v.optional(v.string()),
     createdAt: v.number(),
     updatedAt: v.number(),
-  }).index("by_user_date", ["userId", "date"]),
+  })
+    .index("by_user_date", ["userId", "date"])
+    .index("by_vehicle", ["vehicleId"]),
 
   goals: defineTable({
     userId: v.string(),
@@ -147,7 +147,8 @@ export default defineSchema({
     updatedAt: v.number(),
   })
     .index("by_user", ["userId"])
-    .index("by_active_due", ["active", "nextDueDate"]),
+    .index("by_active_due", ["active", "nextDueDate"])
+    .index("by_vehicle", ["vehicleId"]),
 
   recurringIncome: defineTable({
     userId: v.string(),
@@ -171,8 +172,16 @@ export default defineSchema({
     mime: v.string(),
     uploadedAt: v.number(),
   })
-    .index("by_user", ["userId"])
-    .index("by_expense", ["expenseId"]),
+    .index("by_expense", ["expenseId"])
+    .index("by_storage", ["storageId"]),
+
+  // One row per upload URL a user asked for; receipts.attach consumes one to
+  // accept a blob stored after it, so a user can only attach blobs uploaded
+  // through their own upload URLs (R1-08).
+  uploadTickets: defineTable({
+    userId: v.string(),
+    createdAt: v.number(),
+  }).index("by_user", ["userId", "createdAt"]),
 
   // Per-user customizable dashboard: widget order, hidden widget ids, and the
   // selected global timeframe. One row per user (upserted). Widget ids are

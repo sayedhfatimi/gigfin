@@ -30,7 +30,7 @@ async function clearVehicleRefs(ctx: MutationCtx, vehicleId: Id<"vehicles">) {
   for (const table of ["shifts", "recurringExpenses"] as const) {
     const refs = await ctx.db
       .query(table)
-      .filter((q) => q.eq(q.field("vehicleId"), vehicleId))
+      .withIndex("by_vehicle", (q) => q.eq("vehicleId", vehicleId))
       .collect();
     await Promise.all(
       refs.map((r) => ctx.db.patch(r._id, { vehicleId: undefined })),
