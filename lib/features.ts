@@ -11,7 +11,7 @@
 export const serverFeatures = {
   // Email (password reset / verification) via the Resend Convex component.
   email: Boolean(process.env.RESEND_API_KEY),
-  // Privacy-friendly analytics (Rybbit / Plausible / Umami).
+  // Privacy-friendly analytics: an operator-supplied script tag (src + data-site-id).
   analytics: Boolean(
     process.env.ANALYTICS_SCRIPT_URL && process.env.ANALYTICS_SITE_ID,
   ),
