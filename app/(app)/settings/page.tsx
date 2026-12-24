@@ -31,14 +31,6 @@ const CURRENCY_OPTIONS = [
   "INR",
   "SGD",
 ].map((c) => ({ value: c, label: c }));
-const UNIT_SYSTEM_OPTIONS = [
-  { value: "metric", label: "Metric" },
-  { value: "imperial", label: "Imperial" },
-];
-const VOLUME_OPTIONS = [
-  { value: "litre", label: "Litre" },
-  { value: "gallon", label: "Gallon" },
-];
 const ODOMETER_OPTIONS = [
   { value: "km", label: "Kilometres" },
   { value: "mi", label: "Miles" },
@@ -48,6 +40,9 @@ const JURISDICTION_OPTIONS = [
   { value: "US", label: "United States" },
 ];
 
+// "Unit system" and "Fuel volume" are stored on the profile but nothing reads
+// them yet, so they aren't offered here (RX-15); the form carries the stored
+// values through unchanged.
 type SettingsForm = {
   currency: string;
   unitSystem: "metric" | "imperial";
@@ -126,28 +121,6 @@ export default function SettingsPage() {
                 value={form.currency}
                 onValueChange={(v) => set("currency", v)}
                 options={CURRENCY_OPTIONS}
-              />
-            </div>
-            <div className="space-y-1.5">
-              <Label htmlFor="unitSystem">Unit system</Label>
-              <SelectField
-                id="unitSystem"
-                value={form.unitSystem}
-                onValueChange={(v) =>
-                  set("unitSystem", v as SettingsForm["unitSystem"])
-                }
-                options={UNIT_SYSTEM_OPTIONS}
-              />
-            </div>
-            <div className="space-y-1.5">
-              <Label htmlFor="volumeUnit">Fuel volume</Label>
-              <SelectField
-                id="volumeUnit"
-                value={form.volumeUnit}
-                onValueChange={(v) =>
-                  set("volumeUnit", v as SettingsForm["volumeUnit"])
-                }
-                options={VOLUME_OPTIONS}
               />
             </div>
             <div className="space-y-1.5">
