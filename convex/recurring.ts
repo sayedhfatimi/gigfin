@@ -1,22 +1,16 @@
 import type { GenericMutationCtx } from "convex/server";
 import { v } from "convex/values";
+import { zid } from "convex-helpers/server/zod";
+import { recurringExpenseFields } from "../lib/schemas/recurring";
 import type { DataModel, Doc } from "./_generated/dataModel";
 import { internalMutation } from "./_generated/server";
-import {
-  expenseTypeValidator,
-  recurringCadenceValidator,
-} from "./lib/constants";
-import { authedMutationV, authedQueryV } from "./lib/functions";
+import { authedMutation, authedMutationV, authedQueryV } from "./lib/functions";
 import { requireOwner } from "./lib/owner";
 import { advance } from "./lib/recurring";
 
 const fields = {
-  expenseType: expenseTypeValidator,
-  amountMinor: v.number(),
-  cadence: recurringCadenceValidator,
-  nextDueDate: v.string(),
-  vehicleId: v.optional(v.id("vehicles")),
-  notes: v.optional(v.string()),
+  ...recurringExpenseFields,
+  vehicleId: zid("vehicles").optional(),
 };
 
 export const list = authedQueryV({
@@ -28,7 +22,7 @@ export const list = authedQueryV({
       .collect(),
 });
 
-export const add = authedMutationV({
+export const add = authedMutation({
   args: fields,
   handler: async (ctx, args) => {
     if (args.vehicleId) {

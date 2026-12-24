@@ -1,27 +1,19 @@
 import { zid } from "convex-helpers/server/zod";
-import { z } from "zod";
+import {
+  shiftDuration as durationOf,
+  shiftMinutes as minutes,
+  shiftFields,
+} from "../lib/schemas/shift";
 import type { Id } from "./_generated/dataModel";
 import type { QueryCtx } from "./_generated/server";
 import { appError, ERROR_CODES } from "./lib/errors";
 import { authedMutation, authedQuery } from "./lib/functions";
 import { requireOwner } from "./lib/owner";
 
-const date = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Expected YYYY-MM-DD");
-const minutes = z.number().int().min(0).max(1439);
-
 const fields = {
-  date,
-  startMinutes: minutes,
-  endMinutes: minutes,
-  platform: z.string().trim().max(80).optional(),
+  ...shiftFields,
   vehicleId: zid("vehicles").optional(),
-  notes: z.string().trim().max(500).optional(),
 };
-
-// Minutes worked, treating end-before-start as crossing midnight.
-function durationOf(start: number, end: number): number {
-  return end >= start ? end - start : 1440 - start + end;
-}
 
 async function assertOwnedVehicle(
   ctx: QueryCtx,
@@ -61,11 +53,11 @@ export const add = authedMutation({
 // shift at a time.
 export const start = authedMutation({
   args: {
-    date,
+    date: shiftFields.date,
     startMinutes: minutes,
-    platform: z.string().trim().max(80).optional(),
+    platform: shiftFields.platform,
     vehicleId: zid("vehicles").optional(),
-    notes: z.string().trim().max(500).optional(),
+    notes: shiftFields.notes,
   },
   handler: async (ctx, args) => {
     await assertOwnedVehicle(ctx, ctx.userId, args.vehicleId);

@@ -1,0 +1,231 @@
+// @vitest-environment edge-runtime
+/// <reference types="vite/client" />
+// R1-09 / R3-11: every Convex write path enforces the shared contracts:
+// integer non-negative minor units, real calendar ISO dates and ISO 4217
+// currency codes. Negative expense and recurring amounts are rejected.
+import { beforeEach, describe, expect, it } from "vitest";
+import { api } from "./_generated/api";
+import { expectInvalidArgs, setup, stubAuth } from "./test.helpers";
+
+beforeEach(stubAuth);
+
+const U = "user_1";
+
+describe("money and date contracts on every write path", () => {
+  const badAmounts = [12.345, -500, Number.NaN];
+  const badDates = ["2026-02-31", "2026-13-01", "2026-01-01x", "10/01/2026"];
+
+  it.each(badAmounts)("expenses.add rejects amountMinor %s", async (amt) => {
+    const { as } = setup();
+    await expectInvalidArgs(
+      as(U).mutation(api.expenses.add, {
+        expenseType: "parking",
+        amountMinor: amt,
+        date: "2026-01-01",
+      }),
+    );
+  });
+
+  it.each(badDates)("expenses.add rejects date %s", async (date) => {
+    const { as } = setup();
+    await expectInvalidArgs(
+      as(U).mutation(api.expenses.add, {
+        expenseType: "parking",
+        amountMinor: 100,
+        date,
+      }),
+    );
+  });
+
+  it("expenses.add rejects a fractional unit rate", async () => {
+    const { as } = setup();
+    await expectInvalidArgs(
+      as(U).mutation(api.expenses.add, {
+        expenseType: "fuel_charging",
+        amountMinor: 100,
+        date: "2026-01-01",
+        unitRateMinor: 7.5,
+        unitRateUnit: "kwh",
+      }),
+    );
+  });
+
+  it("expenses.update rejects a negative amount", async () => {
+    const { as } = setup();
+    const id = await as(U).mutation(api.expenses.add, {
+      expenseType: "parking",
+      amountMinor: 100,
+      date: "2026-01-01",
+    });
+    await expectInvalidArgs(
+      as(U).mutation(api.expenses.update, {
+        id,
+        expenseType: "parking",
+        amountMinor: -2000,
+        date: "2026-01-01",
+      }),
+    );
+  });
+
+  it.each(badAmounts)("recurring.add rejects amountMinor %s", async (amt) => {
+    const { as } = setup();
+    await expectInvalidArgs(
+      as(U).mutation(api.recurring.add, {
+        expenseType: "phone",
+        amountMinor: amt,
+        cadence: "monthly",
+        nextDueDate: "2099-01-01",
+      }),
+    );
+  });
+
+  it.each(badAmounts)(
+    "recurringIncome.add rejects amountMinor %s",
+    async (amt) => {
+      const { as } = setup();
+      await expectInvalidArgs(
+        as(U).mutation(api.recurringIncome.add, {
+          platform: "Retainer",
+          amountMinor: amt,
+          cadence: "monthly",
+          nextDueDate: "2099-01-01",
+        }),
+      );
+    },
+  );
+
+  it("recurringIncome.add rejects a blank platform", async () => {
+    const { as } = setup();
+    await expectInvalidArgs(
+      as(U).mutation(api.recurringIncome.add, {
+        platform: "   ",
+        amountMinor: 100,
+        cadence: "monthly",
+        nextDueDate: "2099-01-01",
+      }),
+    );
+  });
+
+  it("goals.add rejects fractional targets and impossible dates", async () => {
+    const { as } = setup();
+    await expectInvalidArgs(
+      as(U).mutation(api.goals.add, {
+        type: "income",
+        period: "weekly",
+        targetMinor: 10.5,
+        startDate: "2026-01-01",
+      }),
+    );
+    await expectInvalidArgs(
+      as(U).mutation(api.goals.add, {
+        type: "income",
+        period: "custom",
+        targetMinor: 1000,
+        startDate: "2026-01-01",
+        endDate: "2026-02-30",
+      }),
+    );
+  });
+
+  it("budgets.add rejects negative limits", async () => {
+    const { as } = setup();
+    await expectInvalidArgs(
+      as(U).mutation(api.budgets.add, { period: "monthly", limitMinor: -1 }),
+    );
+  });
+
+  it("chargingVendors.add/update reject fractional rates", async () => {
+    const { as } = setup();
+    await expectInvalidArgs(
+      as(U).mutation(api.chargingVendors.add, {
+        label: "Home",
+        unitRateMinor: 0.5,
+        unitRateUnit: "kwh",
+      }),
+    );
+    const id = await as(U).mutation(api.chargingVendors.add, {
+      label: "Home",
+      unitRateMinor: 25,
+      unitRateUnit: "kwh",
+    });
+    await expectInvalidArgs(
+      as(U).mutation(api.chargingVendors.update, {
+        id,
+        label: "Home",
+        unitRateMinor: -25,
+        unitRateUnit: "kwh",
+      }),
+    );
+  });
+
+  it.each(["gbp", "XYZ", "POUNDS", ""])(
+    "profiles.updateSettings rejects currency %j",
+    async (currency) => {
+      const { as } = setup();
+      await as(U).mutation(api.profiles.ensure, {});
+      await expectInvalidArgs(
+        as(U).mutation(api.profiles.updateSettings, { currency }),
+      );
+    },
+  );
+
+  it("profiles.updateSettings accepts a real ISO 4217 code", async () => {
+    const { as } = setup();
+    await as(U).mutation(api.profiles.ensure, {});
+    await as(U).mutation(api.profiles.updateSettings, { currency: "JPY" });
+    const p = await as(U).query(api.profiles.getMine, {});
+    expect(p?.currency).toBe("JPY");
+  });
+
+  it("income.add rejects an impossible calendar date", async () => {
+    const { as } = setup();
+    await expectInvalidArgs(
+      as(U).mutation(api.income.add, {
+        platform: "Uber",
+        amountMinor: 100,
+        date: "2026-02-31",
+      }),
+    );
+  });
+
+  it("shifts.add rejects an impossible calendar date", async () => {
+    const { as } = setup();
+    await expectInvalidArgs(
+      as(U).mutation(api.shifts.add, {
+        date: "2026-04-31",
+        startMinutes: 60,
+        endMinutes: 120,
+      }),
+    );
+  });
+
+  it("valid writes still succeed", async () => {
+    const { t, as } = setup();
+    const c = as(U);
+    await c.mutation(api.expenses.add, {
+      expenseType: "fuel_charging",
+      amountMinor: 0,
+      date: "2024-02-29",
+      unitRateMinor: 25,
+      unitRateUnit: "kwh",
+    });
+    await c.mutation(api.goals.add, {
+      type: "savings",
+      period: "custom",
+      targetMinor: 100000,
+      startDate: "2026-01-01",
+      endDate: "2026-12-31",
+    });
+    await c.mutation(api.budgets.add, {
+      period: "weekly",
+      limitMinor: 5000,
+      expenseType: "parking",
+    });
+    const rows = await t.run(async (ctx) => ({
+      e: await ctx.db.query("expenses").collect(),
+      g: await ctx.db.query("goals").collect(),
+      b: await ctx.db.query("budgets").collect(),
+    }));
+    expect([rows.e.length, rows.g.length, rows.b.length]).toEqual([1, 1, 1]);
+  });
+});

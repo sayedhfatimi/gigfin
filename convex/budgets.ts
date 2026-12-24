@@ -1,20 +1,15 @@
 import { v } from "convex/values";
 import { z } from "zod";
-import { budgetPeriodValidator, expenseTypeValidator } from "./lib/constants";
-import { authedMutationV, authedQuery } from "./lib/functions";
+import { budgetFields } from "../lib/schemas/planning";
+import { authedMutation, authedMutationV, authedQuery } from "./lib/functions";
 import { requireOwner } from "./lib/owner";
 import { periodStart } from "./lib/period";
 
 const sum = <T>(rows: T[], pick: (r: T) => number) =>
   rows.reduce((a, r) => a + pick(r), 0);
 
-export const add = authedMutationV({
-  args: {
-    expenseType: v.optional(expenseTypeValidator),
-    period: budgetPeriodValidator,
-    limitMinor: v.number(),
-    alertThresholdPct: v.optional(v.number()),
-  },
+export const add = authedMutation({
+  args: budgetFields,
   handler: async (ctx, args) => {
     const now = Date.now();
     return ctx.db.insert("budgets", {
