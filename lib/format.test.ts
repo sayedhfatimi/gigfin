@@ -63,6 +63,11 @@ describe("parseMoneyToMinor", () => {
     expect(parseMoneyToMinor("12,3456")).toBeNull();
     expect(parseMoneyToMinor("1.2,50")).toBeNull();
     expect(parseMoneyToMinor("1-2")).toBeNull();
+    // A group that starts with 0 is no thousands group: 0,245 is ambiguous.
+    expect(parseMoneyToMinor("0,245")).toBeNull();
+    // Dot groups of three without a decimal comma could be 1.234 or 1,234.
+    expect(parseMoneyToMinor("1.234")).toBeNull();
+    expect(parseMoneyToMinor("12.345.678")).toBeNull();
   });
 });
 
