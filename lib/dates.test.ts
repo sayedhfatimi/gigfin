@@ -3,6 +3,9 @@ import {
   addDaysISO,
   getTimeframeRange,
   inRange,
+  taxYearLabel,
+  taxYearOf,
+  taxYearRange,
   timeframeLabel,
 } from "./dates";
 
@@ -92,5 +95,40 @@ describe("timeframeLabel", () => {
   it("returns the option label", () => {
     expect(timeframeLabel("monthly")).toBe("This month");
     expect(timeframeLabel("all")).toBe("All time");
+  });
+});
+
+describe("tax years", () => {
+  it("UK tax years run 6 April to 5 April, named by their first year", () => {
+    expect(taxYearOf("UK", "2026-04-05")).toBe(2025);
+    expect(taxYearOf("UK", "2026-04-06")).toBe(2026);
+    expect(taxYearOf("UK", "2026-12-24")).toBe(2026);
+    expect(taxYearOf("UK", "2027-01-01")).toBe(2026);
+    expect(taxYearRange("UK", 2026)).toEqual({
+      start: "2026-04-06",
+      end: "2027-04-05",
+    });
+    expect(taxYearLabel("UK", 2026)).toBe("2026/27");
+    expect(taxYearLabel("UK", 2099)).toBe("2099/00");
+  });
+
+  it("US tax years are calendar years", () => {
+    expect(taxYearOf("US", "2026-01-01")).toBe(2026);
+    expect(taxYearOf("US", "2026-12-31")).toBe(2026);
+    expect(taxYearRange("US", 2026)).toEqual({
+      start: "2026-01-01",
+      end: "2026-12-31",
+    });
+    expect(taxYearLabel("US", 2026)).toBe("2026");
+  });
+
+  it("windows of consecutive tax years meet without a gap or overlap", () => {
+    for (const j of ["UK", "US"] as const) {
+      const a = taxYearRange(j, 2025);
+      const b = taxYearRange(j, 2026);
+      expect(addDaysISO(a.end, 1)).toBe(b.start);
+      expect(taxYearOf(j, a.end)).toBe(2025);
+      expect(taxYearOf(j, b.start)).toBe(2026);
+    }
   });
 });

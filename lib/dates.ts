@@ -106,3 +106,31 @@ export function timeframeLabel(timeframe: TimeframeKey): string {
     TIMEFRAME_OPTIONS.find((o) => o.value === timeframe)?.label ?? "This month"
   );
 }
+
+// Tax years, named by the year they start in. UK: 6 April to 5 April, so 2026
+// is "2026/27" (6 Apr 2026 – 5 Apr 2027). US: the calendar year. Lives here,
+// not in lib/tax.ts, because the Convex reports query bounds its reads with it.
+export type TaxYearJurisdiction = "UK" | "US";
+
+export function taxYearOf(jurisdiction: TaxYearJurisdiction, iso: string) {
+  const year = Number(iso.slice(0, 4));
+  if (jurisdiction === "US") return year;
+  return iso.slice(5) >= "04-06" ? year : year - 1;
+}
+
+export function taxYearRange(
+  jurisdiction: TaxYearJurisdiction,
+  year: number,
+): DateRange {
+  if (jurisdiction === "US")
+    return { start: `${year}-01-01`, end: `${year}-12-31` };
+  return { start: `${year}-04-06`, end: `${year + 1}-04-05` };
+}
+
+export function taxYearLabel(
+  jurisdiction: TaxYearJurisdiction,
+  year: number,
+): string {
+  if (jurisdiction === "US") return String(year);
+  return `${year}/${String(year + 1).slice(-2)}`;
+}
