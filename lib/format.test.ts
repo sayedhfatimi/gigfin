@@ -37,6 +37,41 @@ describe("parseMoneyToMinor", () => {
     expect(parseMoneyToMinor("12.")).toBe(1200);
   });
 
+  it("rounds exact half-pennies half away from zero, without float error", () => {
+    expect(parseMoneyToMinor("0.285")).toBe(29); // a charging rate, £/kWh
+    expect(parseMoneyToMinor("1.005")).toBe(101);
+    expect(parseMoneyToMinor("2.405")).toBe(241);
+    expect(parseMoneyToMinor("-0.245")).toBe(-25);
+    expect(parseMoneyToMinor("0.2849")).toBe(28);
+    expect(parseMoneyToMinor("-1.004")).toBe(-100);
+    expect(parseMoneyToMinor("0,285")).toBeNull(); // comma rule unchanged
+    expect(parseMoneyToMinor("1.234,565")).toBeNull();
+  });
+
+  it("accepts a currency symbol before or after the amount, and spaces", () => {
+    expect(parseMoneyToMinor(" £12.50 ")).toBe(1250);
+    expect(parseMoneyToMinor("12,50 €")).toBe(1250);
+    expect(parseMoneyToMinor("$ 3.499")).toBe(350);
+    expect(parseMoneyToMinor("-£4.20")).toBe(-420);
+    expect(parseMoneyToMinor("£-4.20")).toBe(-420);
+    expect(parseMoneyToMinor("1\u202f234,56\u00a0€")).toBe(123456);
+  });
+
+  it("rejects any other characters rather than guessing", () => {
+    // Pence typed into a pounds field would otherwise store 100x.
+    expect(parseMoneyToMinor("24.5p")).toBeNull();
+    expect(parseMoneyToMinor("45p")).toBeNull();
+    expect(parseMoneyToMinor("(12.50)")).toBeNull();
+    expect(parseMoneyToMinor("1e3")).toBeNull();
+    expect(parseMoneyToMinor("EUR 12")).toBeNull();
+    expect(parseMoneyToMinor("12.50 GBP")).toBeNull();
+    expect(parseMoneyToMinor("£12£")).toBeNull();
+    expect(parseMoneyToMinor("--12")).toBeNull();
+    expect(parseMoneyToMinor("12-")).toBeNull();
+    expect(parseMoneyToMinor("-£-12")).toBeNull();
+    expect(parseMoneyToMinor("£")).toBeNull();
+  });
+
   it("reads a single comma followed by 1-2 digits as the decimal point", () => {
     expect(parseMoneyToMinor("12,50")).toBe(1250);
     expect(parseMoneyToMinor("12,5")).toBe(1250);
