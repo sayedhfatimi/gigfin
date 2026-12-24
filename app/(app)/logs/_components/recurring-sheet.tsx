@@ -22,13 +22,8 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { api } from "@/convex/_generated/api";
 import { EXPENSE_TYPES, RECURRING_CADENCES } from "@/convex/lib/constants";
 import { userMessage } from "@/lib/errors";
-import {
-  formatDate,
-  formatMoney,
-  parseMoneyToMinor,
-  titleCase,
-  todayISO,
-} from "@/lib/format";
+import { parseNonNegativeAmount } from "@/lib/expense-input";
+import { formatDate, formatMoney, titleCase, todayISO } from "@/lib/format";
 
 const TYPE_OPTIONS = EXPENSE_TYPES.map((t) => ({
   value: t,
@@ -153,11 +148,12 @@ function RecurringForm() {
 
   async function onSubmit(e: FormEvent) {
     e.preventDefault();
-    const amountMinor = parseMoneyToMinor(amount);
-    if (amountMinor === null) {
-      toast.error("Enter an amount.");
+    const parsed = parseNonNegativeAmount(amount);
+    if (!parsed.ok) {
+      toast.error(parsed.message);
       return;
     }
+    const amountMinor = parsed.minor;
     setBusy(true);
     try {
       await add({ expenseType, amountMinor, cadence, nextDueDate });
