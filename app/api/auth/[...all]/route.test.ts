@@ -68,4 +68,17 @@ describe("auth route client IP stamp", () => {
     expect(out.headers.get(CLIENT_IP_HEADER)).toBeNull();
     expect(out.headers.get(CLIENT_IP_SIGNATURE_HEADER)).toBeNull();
   });
+
+  it("ignores a malformed header name (with a warning) instead of failing", async () => {
+    vi.stubEnv("GIGFIN_CLIENT_IP_HEADER", "x real ip");
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const { POST } = await import("./route");
+    const res = await POST(signIn({ "x-real-ip": "203.0.113.7" }));
+    expect(res.status).toBe(200);
+    expect(forwarded[0].headers.get(CLIENT_IP_HEADER)).toBeNull();
+    expect(warn).toHaveBeenCalledWith(
+      expect.stringContaining("GIGFIN_CLIENT_IP_HEADER"),
+    );
+    warn.mockRestore();
+  });
 });

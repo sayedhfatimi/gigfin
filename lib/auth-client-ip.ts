@@ -29,16 +29,40 @@ const STAMP_HEADERS = [
   TRUSTED_CLIENT_IP_HEADER,
 ];
 
+// RFC 9110 token characters: anything else makes Headers.get throw.
+const HEADER_NAME = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
+const warnedHeaderNames = new Set<string>();
+
+/**
+ * The configured client-IP header name, or undefined when unset or malformed.
+ * A malformed name is ignored with a one-time warning rather than breaking
+ * every auth request.
+ */
+export function clientIpHeaderName(
+  raw: string | undefined,
+): string | undefined {
+  const name = raw?.trim();
+  if (!name) return undefined;
+  if (HEADER_NAME.test(name)) return name;
+  if (!warnedHeaderNames.has(name)) {
+    warnedHeaderNames.add(name);
+    console.warn(
+      `[gigfin] GIGFIN_CLIENT_IP_HEADER=${JSON.stringify(name)} is not a valid header name; ignoring it (no client IP is trusted).`,
+    );
+  }
+  return undefined;
+}
+
 /**
  * The client IP from the operator-configured header: its last comma-separated
- * entry, i.e. the address the nearest (trusted) proxy saw. Null when no header
- * is configured or it is absent.
+ * entry, i.e. the address the nearest (trusted) proxy saw. Null when no valid
+ * header is configured or it is absent.
  */
 export function pickClientIp(
   headers: Headers,
   headerName: string | undefined,
 ): string | null {
-  const name = headerName?.trim();
+  const name = clientIpHeaderName(headerName);
   if (!name) return null;
   const value = headers.get(name);
   if (!value) return null;
