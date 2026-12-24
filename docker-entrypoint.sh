@@ -14,13 +14,13 @@ convex() {
 
 # Sign-in rate limiting can only tell clients apart by an IP the operator's
 # reverse proxy vouches for. A non-local SITE_URL without GIGFIN_CLIENT_IP_HEADER
-# means every client shares the generous per-endpoint cap (per-account limits
-# still apply); say so once at start-up.
+# means only per-account limits apply (a known email can be throttled); say so
+# once at start-up.
 case "$SITE_URL" in
   "" | http://localhost* | https://localhost* | http://127.0.0.1* | https://127.0.0.1* | "http://[::1]"* | "https://[::1]"*) ;;
   *)
     if [ -z "$GIGFIN_CLIENT_IP_HEADER" ]; then
-      echo "[gigfin] WARN: SITE_URL is $SITE_URL but GIGFIN_CLIENT_IP_HEADER is unset: auth rate limits can't tell clients apart (all share one generous cap per endpoint; per-account limits still apply). Behind a reverse proxy, set it to the header it sets to the client IP (e.g. x-real-ip). See README \"Sign-in rate limiting\"." >&2
+      echo "[gigfin] WARN: SITE_URL is $SITE_URL but GIGFIN_CLIENT_IP_HEADER is unset: auth rate limits can't tell clients apart, so only per-account limits apply and anyone who knows an email address can throttle that account. Behind a reverse proxy, set it to the header it sets to the client IP (e.g. x-real-ip). See README \"Sign-in rate limiting\"." >&2
     fi
     ;;
 esac
