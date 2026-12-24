@@ -104,6 +104,23 @@ describe("auth rate limiting", () => {
     expect(results.slice(3)).toEqual([429, 429]);
   });
 
+  it("never throttles session reads and token/key fetches", async () => {
+    const t = setup();
+    // No trusted IP (the default without GIGFIN_CLIENT_IP_HEADER): every
+    // client shares one bucket, so a limit here would cap the whole instance.
+    for (const path of [
+      "/get-session",
+      "/convex/token",
+      "/convex/jwks",
+      "/convex/.well-known/openid-configuration",
+    ]) {
+      const results = await statuses(105, () =>
+        t.fetch(`/api/auth${path}`, { headers: { origin: ORIGIN } }),
+      );
+      expect(results.filter((s) => s === 429)).toEqual([]);
+    }
+  });
+
   it("rate-limits two-factor verification too", async () => {
     const t = setup();
     const a = await signedHeaders("203.0.113.9");

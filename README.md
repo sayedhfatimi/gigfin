@@ -136,8 +136,8 @@ fixed in `docker-compose.yml` and normally untouched — see the comments there.
 ### Sign-in rate limiting
 
 Sign-in, sign-up, password changes and two-factor codes are limited to 3 attempts per
-10 seconds per client (other auth endpoints: 100 per 10 seconds); further attempts get
-"Too many requests". GigFin only trusts a client IP it can vouch for: the app reads it
+10 seconds per client (other auth endpoints: 100 per 10 seconds; session checks
+aren't limited); further attempts get "Too many requests". GigFin only trusts a client IP it can vouch for: the app reads it
 from the one header named in `GIGFIN_CLIENT_IP_HEADER` (the last address in it, i.e.
 the one your proxy added) and signs it for the backend, which ignores
 `X-Forwarded-For` and any unsigned value.

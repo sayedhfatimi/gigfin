@@ -61,6 +61,16 @@ export const createAuth = (ctx: GenericCtx<DataModel>) =>
     rateLimit: {
       enabled: true,
       storage: "database",
+      // Never limit session reads and token/key fetches: they need a valid
+      // session cookie (or serve public keys, fetched by the backend itself),
+      // so throttling them protects nothing, and without a trusted client IP
+      // every user shares one bucket, which would cap the whole instance.
+      customRules: {
+        "/get-session": false,
+        "/convex/token": false,
+        "/convex/jwks": false,
+        "/convex/.well-known/openid-configuration": false,
+      },
     },
     advanced: {
       ipAddress: {
