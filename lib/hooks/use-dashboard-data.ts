@@ -6,6 +6,7 @@ import { api } from "@/convex/_generated/api";
 import type { Doc } from "@/convex/_generated/dataModel";
 import { useTimeframe } from "@/lib/contexts/timeframe-context";
 import { type DateRange, getTimeframeRange, inRange } from "@/lib/dates";
+import { useToday } from "@/lib/hooks/use-today";
 import { type DistanceUnit, distanceOf } from "@/lib/odometer";
 import type { TaxJurisdiction } from "@/lib/tax";
 
@@ -34,6 +35,8 @@ export type DashboardData = {
   odometerUnit: DistanceUnit;
   jurisdiction: TaxJurisdiction;
   timeframe: ReturnType<typeof useTimeframe>["timeframe"];
+  // Today's local date; changes at local midnight, which re-derives the range.
+  today: string;
   range: DateRange;
   // Full (all-time) rows — `fixed` widgets derive their own windows from these.
   income: IncomeDoc[];
@@ -51,6 +54,7 @@ const sum = <T>(rows: readonly T[], pick: (r: T) => number) =>
 // read `scoped` (filtered to the active timeframe). Tolerates a null profile.
 export function useDashboardData(): DashboardData {
   const { timeframe } = useTimeframe();
+  const today = useToday();
   const profile = useQuery(api.profiles.getMine);
   const income = useQuery(api.income.list);
   const expenses = useQuery(api.expenses.list);
@@ -69,7 +73,7 @@ export function useDashboardData(): DashboardData {
     const exp = expenses ?? [];
     const odo = odometers ?? [];
     const shf = shifts ?? [];
-    const range = getTimeframeRange(timeframe);
+    const range = getTimeframeRange(timeframe, today);
 
     const sIncome = inc.filter((r) => inRange(r.date, range));
     const sExpenses = exp.filter((r) => inRange(r.date, range));
@@ -85,6 +89,7 @@ export function useDashboardData(): DashboardData {
       odometerUnit: (profile?.odometerUnit ?? "km") as DistanceUnit,
       jurisdiction: (profile?.taxJurisdiction ?? "UK") as TaxJurisdiction,
       timeframe,
+      today,
       range,
       income: inc,
       expenses: exp,
@@ -102,5 +107,5 @@ export function useDashboardData(): DashboardData {
         workedMinutes: sum(sShifts, (r) => r.durationMin ?? 0),
       },
     };
-  }, [loading, profile, income, expenses, odometers, shifts, timeframe]);
+  }, [loading, profile, income, expenses, odometers, shifts, timeframe, today]);
 }

@@ -22,6 +22,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { api } from "@/convex/_generated/api";
 import { userMessage } from "@/lib/errors";
 import { formatMoney, parseMoneyToMinor, todayISO } from "@/lib/format";
+import { useToday } from "@/lib/hooks/use-today";
 
 const TYPE_OPTIONS = [
   { value: "income", label: "Income" },
@@ -35,7 +36,9 @@ const periodWord = (p: string) =>
   p === "weekly" ? "this week" : p === "monthly" ? "this month" : "this period";
 
 export function GoalsCard({ currency }: { currency: string }) {
-  const rows = useQuery(api.goals.withProgress, { today: todayISO() });
+  // Ticks at local midnight so the current week/month rolls over (R4-11).
+  const today = useToday();
+  const rows = useQuery(api.goals.withProgress, { today });
   const remove = useMutation(api.goals.remove);
 
   return (

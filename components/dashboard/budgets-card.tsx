@@ -22,12 +22,8 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { api } from "@/convex/_generated/api";
 import { EXPENSE_TYPES } from "@/convex/lib/constants";
 import { userMessage } from "@/lib/errors";
-import {
-  formatMoney,
-  parseMoneyToMinor,
-  titleCase,
-  todayISO,
-} from "@/lib/format";
+import { formatMoney, parseMoneyToMinor, titleCase } from "@/lib/format";
+import { useToday } from "@/lib/hooks/use-today";
 import { cn } from "@/lib/utils";
 
 const SCOPE_OPTIONS = [
@@ -40,7 +36,9 @@ const PERIOD_OPTIONS = [
 ];
 
 export function BudgetsCard({ currency }: { currency: string }) {
-  const rows = useQuery(api.budgets.withProgress, { today: todayISO() });
+  // Ticks at local midnight so the current week/month rolls over (R4-11).
+  const today = useToday();
+  const rows = useQuery(api.budgets.withProgress, { today });
   const remove = useMutation(api.budgets.remove);
 
   return (
