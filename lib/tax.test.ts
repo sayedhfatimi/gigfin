@@ -144,7 +144,7 @@ describe("estimateTax — US", () => {
 
   it("phases QBI in across the 2026 band ($75,000 wide)", () => {
     // $270,000: before QBI 238,845.50; ratio 37,095.50 / 75,000 = 0.4946;
-    // 20% x AGI 255,005.47 x 0.5054 = $25,769.55
+    // 20% x AGI 254,945.50 x 0.5054 = $25,769.55
     const e = estimateTax("US", 27_000_000, 2026);
     expect(e.qbiDeductionMinor).toBe(2_576_955);
     expect(e.incomeTaxMinor).toBe(4_464_030);
@@ -196,12 +196,16 @@ describe("estimateTax — UK by tax year", () => {
     expect(estimateTax("UK", 3_000_000, 2024).secondaryTaxMinor).toBe(104_580);
   });
 
-  it("notes that 2023/24 Class 2 NIC is not included, from £6,725 profit", () => {
+  it("notes 2023/24 Class 2 NIC only above the £12,570 lower profits limit", () => {
+    // Profits from the small profits threshold up to and including the lower
+    // profits limit were treated as paid (SSCBA 1992 s11(5A)); none was due.
     const note =
       "Class 2 National Insurance (£3.45 a week in 2023/24) is not included.";
     expect(estimateTax("UK", 3_000_000, 2023).notes).toContain(note);
-    expect(estimateTax("UK", 672_500, 2023).notes).toContain(note);
-    expect(estimateTax("UK", 672_499, 2023).notes).toEqual([]);
+    expect(estimateTax("UK", 1_257_001, 2023).notes).toContain(note);
+    expect(estimateTax("UK", 1_257_000, 2023).notes).toEqual([]);
+    expect(estimateTax("UK", 1_256_999, 2023).notes).toEqual([]);
+    expect(estimateTax("UK", 672_500, 2023).notes).toEqual([]);
     expect(estimateTax("UK", 3_000_000, 2024).notes).toEqual([]);
   });
 

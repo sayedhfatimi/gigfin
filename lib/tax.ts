@@ -100,9 +100,10 @@ interface UkRates {
   nicBands: Band[];
   // simplified expenses flat rate for cars and goods vehicles, pence a mile
   mileageTiers: { uptoMiles: number; ratePence: number }[];
-  // Class 2 NIC, not modelled: noted when profit reaches the small profits
-  // threshold (2023/24 only; no longer payable from 2024/25)
-  class2?: { weeklyPounds: number; smallProfitsThreshold: number };
+  // Class 2 NIC, not modelled: noted when profit is over the lower profits
+  // limit, below which it was treated as paid (2023/24 only; no longer
+  // payable from 2024/25)
+  class2?: { weeklyPounds: number; lowerProfitsLimit: number };
 }
 
 // Bands: basic rate on the first £37,700 of taxable income, higher rate up to
@@ -130,8 +131,10 @@ const ukMileage = (firstTierPence: number) => [
 // - Class 4 NIC: gov.uk "Rates and allowances: National Insurance
 //   contributions" — lower profits limit £12,570, upper £50,270, main rate 9%
 //   (2023/24), 6% (2024/25 to 2026/27), 2% above the upper limit; Class 2
-//   £3.45 a week in 2023/24 with a small profits threshold of £6,725 (not
-//   modelled, noted), no longer payable from 2024/25.
+//   £3.45 a week in 2023/24 (not modelled, noted), due only on profits over
+//   the £12,570 lower profits limit: from the £6,725 small profits threshold
+//   up to that limit it was treated as paid (SSCBA 1992 s11(5A), inserted by
+//   SI 2022/1329); no longer payable from 2024/25.
 // - Mileage: gov.uk "Simplified expenses if you're self-employed: Vehicles" —
 //   cars and goods vehicles 45p (before 6 April 2026) / 55p (2026/27) for the
 //   first 10,000 miles, 25p after.
@@ -146,7 +149,7 @@ const UK_RATES: Record<number, UkRates> = {
     ...UK_BASE,
     nicBands: ukNic(0.09),
     mileageTiers: ukMileage(45),
-    class2: { weeklyPounds: 3.45, smallProfitsThreshold: 6725 },
+    class2: { weeklyPounds: 3.45, lowerProfitsLimit: 12570 },
   },
   2024: { ...UK_BASE, nicBands: ukNic(0.06), mileageTiers: ukMileage(45) },
   2025: { ...UK_BASE, nicBands: ukNic(0.06), mileageTiers: ukMileage(45) },
@@ -170,7 +173,7 @@ function estimateUK(profit: number, r: UkRates) {
     additionalMedicare: 0,
     qbiDeduction: 0,
     notes:
-      r.class2 && profit >= r.class2.smallProfitsThreshold
+      r.class2 && profit > r.class2.lowerProfitsLimit
         ? [
             `Class 2 National Insurance (£${r.class2.weeklyPounds.toFixed(2)} a week in 2023/24) is not included.`,
           ]
