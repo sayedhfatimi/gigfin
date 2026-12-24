@@ -1,7 +1,7 @@
 "use client";
 
 import { useMutation, useQuery } from "convex/react";
-import { Loader2, Paperclip } from "lucide-react";
+import { Loader2, Paperclip, X } from "lucide-react";
 import { type ChangeEvent, useRef, useState } from "react";
 import { toast } from "sonner";
 import { ConfirmDialog } from "@/components/confirm-dialog";
@@ -49,22 +49,27 @@ export function ReceiptButton({ expenseId }: { expenseId: Id<"expenses"> }) {
     <div className="flex items-center justify-end gap-1.5">
       {receipts?.map((r, i) =>
         r.url ? (
-          <a
-            key={r._id}
-            href={r.url}
-            target="_blank"
-            rel="noreferrer"
-            className="text-primary text-xs underline-offset-2 hover:underline"
-            onClick={(e) => {
-              if (e.shiftKey) {
-                e.preventDefault();
-                setPendingRemove(r._id);
-              }
-            }}
-            title="Open receipt (shift-click to remove)"
-          >
-            #{i + 1}
-          </a>
+          <span key={r._id} className="flex items-center">
+            <a
+              href={r.url}
+              target="_blank"
+              rel="noreferrer"
+              className="text-primary text-xs underline-offset-2 hover:underline"
+              title="Open receipt"
+            >
+              #{i + 1}
+            </a>
+            {/* An explicit control, so touch users can remove a receipt too
+                (it used to need a shift-click) (R4-06). */}
+            <Button
+              variant="ghost"
+              size="icon-xs"
+              aria-label={`Remove receipt ${i + 1}`}
+              onClick={() => setPendingRemove(r._id)}
+            >
+              <X className="text-muted-foreground" />
+            </Button>
+          </span>
         ) : null,
       )}
       <ConfirmDialog
