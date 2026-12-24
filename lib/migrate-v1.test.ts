@@ -136,3 +136,75 @@ describe("chunkLedger", () => {
     );
   });
 });
+
+describe("mapV1 non-numeric values", () => {
+  it("drops and counts rows whose numbers don't parse, instead of sending NaN", () => {
+    const out = mapV1({
+      ...empty,
+      income: [
+        { platform: "Uber", amount: "abc", date: "2026-01-10" },
+        { platform: "Uber", amount: 10, date: "2026-01-10" },
+      ],
+      expenses: [
+        { expense_type: "parking", amount_minor: "abc", paid_at: "2026-01-05" },
+        { expense_type: "parking", amount_minor: 200, paid_at: "2026-01-05" },
+      ],
+      odometers: [
+        { date: "2026-01-07", start_reading: "x", end_reading: 10 },
+        { date: "2026-01-07", start_reading: 1, end_reading: "y" },
+        { date: "2026-01-07", start_reading: 1, end_reading: 2 },
+      ],
+      charging: [
+        { label: "Home", unit_rate_minor: "z", unit_rate_unit: "kwh" },
+      ],
+    });
+    expect(out.income).toHaveLength(1);
+    expect(out.expenses).toHaveLength(1);
+    expect(out.odometers).toHaveLength(1);
+    expect(out.charging).toHaveLength(0);
+    expect(out.dropped).toBe(5);
+    const json = JSON.stringify(out);
+    expect(json).not.toContain("null");
+  });
+
+  it("drops an expense with an unparseable unit rate only of that rate", () => {
+    const out = mapV1({
+      ...empty,
+      expenses: [
+        {
+          expense_type: "fuel_charging",
+          amount_minor: 900,
+          paid_at: "2026-01-05",
+          unit_rate_minor: "n/a",
+          unit_rate_unit: "kwh",
+        },
+      ],
+    });
+    expect(out.expenses[0].unitRateMinor).toBeUndefined();
+    expect(out.dropped).toBe(0);
+  });
+});
+
+describe("chunkLedger byte budget", () => {
+  const utf8 = (v: unknown) =>
+    new TextEncoder().encode(JSON.stringify(v)).length;
+
+  it("budgets UTF-8 bytes, so Arabic and CJK notes stay under the limit", () => {
+    const expenses = Array.from({ length: 40 }, (_, i) => ({
+      expenseType: "parking" as const,
+      amountMinor: i,
+      date: "2026-01-01",
+      notes: i % 2 ? "ملاحظة".repeat(80) : "領収書".repeat(80),
+    }));
+    const maxBytes = 10_000;
+    const chunks = chunkLedger(
+      { income: [], expenses, odometers: [] },
+      { maxBytes },
+    );
+    expect(chunks.flatMap((c) => c.expenses)).toHaveLength(40);
+    for (const c of chunks) {
+      const bytes = c.expenses.reduce((n, r) => n + utf8(r) + 1, 0);
+      expect(bytes).toBeLessThanOrEqual(maxBytes);
+    }
+  });
+});
