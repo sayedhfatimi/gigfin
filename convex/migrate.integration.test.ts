@@ -202,7 +202,7 @@ describe("row contracts and open readings", () => {
       ],
       charging: [
         ...charging,
-        { label: "Bad", unitRateMinor: 7.5, unitRateUnit: "kwh" },
+        { label: "Bad", unitRateMinor: -5, unitRateUnit: "kwh" },
       ],
     });
     expect(start).toMatchObject({ vehicles: 1, charging: 1, skipped: 2 });
@@ -226,6 +226,35 @@ describe("row contracts and open readings", () => {
       odometers: [{ date: "2026-01-10", startReading: 10, endReading: 5 }],
     });
     expect(res).toEqual({ income: 1, expenses: 0, odometers: 0, skipped: 6 });
+  });
+
+  it("rounds fractional v1 unit rates instead of dropping the row", async () => {
+    const { as } = setup();
+    const c = as(A);
+    const start = await c.mutation(api.migrate.importStart, {
+      vehicles: [],
+      charging: [{ label: "Home", unitRateMinor: 7.5, unitRateUnit: "kwh" }],
+    });
+    expect(start).toMatchObject({ charging: 1, skipped: 0 });
+    const res = await c.mutation(api.migrate.importChunk, {
+      vehicleIds: [],
+      income: [],
+      expenses: [
+        {
+          expenseType: "fuel_charging",
+          amountMinor: 900,
+          date: "2026-01-10",
+          unitRateMinor: 7.4,
+          unitRateUnit: "kwh",
+        },
+      ],
+      odometers: [],
+    });
+    expect(res).toMatchObject({ expenses: 1, skipped: 0 });
+    const [e] = await c.query(api.expenses.list, {});
+    expect(e.unitRateMinor).toBe(7);
+    const [v] = await c.query(api.chargingVendors.list, {});
+    expect(v.unitRateMinor).toBe(8);
   });
 
   it("imports a v1 reading with no end as open, at most one (R4-13)", async () => {
