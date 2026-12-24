@@ -58,7 +58,8 @@ async function migrateAs(c: Caller, confirm?: boolean) {
     confirm,
   });
   const chunk = await c.mutation(api.migrate.importChunk, {
-    vehicleIds: start.vehicleIds,
+    runId: start.runId,
+    index: 0,
     ...ledger,
   });
   return { start, chunk };
@@ -69,10 +70,15 @@ describe("importStart + importChunk (browser dialog)", () => {
     const { t, as } = setup();
     const { start, chunk } = await migrateAs(as(A));
     expect(start).toMatchObject({ vehicles: 1, charging: 1, skipped: 0 });
-    expect(chunk).toEqual({ income: 1, expenses: 2, odometers: 1, skipped: 0 });
+    expect(chunk).toEqual({
+      income: 1,
+      expenses: 2,
+      odometers: 1,
+      skipped: 0,
+      alreadyImported: false,
+    });
 
     const [vehicle] = await as(A).query(api.vehicles.list, {});
-    expect(start.vehicleIds).toEqual([{ oldId: "v1", id: vehicle._id }]);
     const expenses = await as(A).query(api.expenses.list, {});
     expect(expenses.find((e) => e.expenseType === "insurance")?.vehicleId).toBe(
       vehicle._id,
@@ -90,12 +96,13 @@ describe("importStart + importChunk (browser dialog)", () => {
     expect(all.every((r) => r.userId === A)).toBe(true);
   });
 
-  it("refuses a chunk that maps to another user's vehicle", async () => {
+  it("refuses a chunk for another user's run", async () => {
     const { as } = setup();
     const { start } = await migrateAs(as(A));
     await expectCode(
       as(B).mutation(api.migrate.importChunk, {
-        vehicleIds: start.vehicleIds,
+        runId: start.runId,
+        index: 1,
         ...ledger,
       }),
       "FORBIDDEN",
@@ -116,7 +123,8 @@ describe("importStart + importChunk (browser dialog)", () => {
     }));
     for (let k = 0; k < 17; k++) {
       await c.mutation(api.migrate.importChunk, {
-        vehicleIds: start.vehicleIds,
+        runId: start.runId,
+        index: k,
         income,
         expenses: [],
         odometers: [],
@@ -127,6 +135,86 @@ describe("importStart + importChunk (browser dialog)", () => {
     );
     expect(n).toBe(17_000);
   }, 120_000);
+});
+
+describe("resuming a migration after a failure", () => {
+  const chunks = [
+    { income: ledger.income, expenses: [], odometers: [] },
+    { income: [], expenses: ledger.expenses, odometers: [] },
+    { income: [], expenses: [], odometers: ledger.odometers },
+  ];
+
+  it("re-sending committed chunks of the same run duplicates nothing", async () => {
+    const { as } = setup();
+    const c = as(A);
+    const start = await c.mutation(api.migrate.importStart, {
+      vehicles,
+      charging,
+    });
+    // Chunk 0 commits, then the import fails before chunk 1.
+    await c.mutation(api.migrate.importChunk, {
+      runId: start.runId,
+      index: 0,
+      ...chunks[0],
+    });
+    // "Continue import": every chunk again, same run. No CONFIRM_REQUIRED
+    // although the account now has ledger data.
+    const results = [];
+    for (const [index, chunk] of chunks.entries()) {
+      results.push(
+        await c.mutation(api.migrate.importChunk, {
+          runId: start.runId,
+          index,
+          ...chunk,
+        }),
+      );
+    }
+    expect(results.map((r) => r.alreadyImported)).toEqual([true, false, false]);
+    // The repeated chunk reports what it imported the first time.
+    expect(results[0]).toMatchObject({ income: 1 });
+    expect(await c.query(api.income.list, {})).toHaveLength(1);
+    expect(await c.query(api.expenses.list, {})).toHaveLength(2);
+    expect(await c.query(api.odometers.list, {})).toHaveLength(1);
+    const [vehicle] = await c.query(api.vehicles.list, {});
+    const insurance = (await c.query(api.expenses.list, {})).find(
+      (e) => e.expenseType === "insurance",
+    );
+    expect(insurance?.vehicleId).toBe(vehicle._id);
+  });
+
+  it("a vehicle deleted mid-migration is left off later chunks", async () => {
+    const { as } = setup();
+    const c = as(A);
+    const start = await c.mutation(api.migrate.importStart, {
+      vehicles,
+      charging,
+    });
+    const [vehicle] = await c.query(api.vehicles.list, {});
+    await c.mutation(api.vehicles.remove, { id: vehicle._id });
+    await c.mutation(api.migrate.importChunk, {
+      runId: start.runId,
+      index: 0,
+      ...chunks[1],
+    });
+    const expenses = await c.query(api.expenses.list, {});
+    expect(expenses.every((e) => e.vehicleId === undefined)).toBe(true);
+  });
+
+  it("refuses an invalid chunk index", async () => {
+    const { as } = setup();
+    const start = await as(A).mutation(api.migrate.importStart, {
+      vehicles: [],
+      charging: [],
+    });
+    await expectCode(
+      as(A).mutation(api.migrate.importChunk, {
+        runId: start.runId,
+        index: -1,
+        ...chunks[0],
+      }),
+      "INVALID_INPUT",
+    );
+  });
 });
 
 describe("R1-13: re-running the migration", () => {
@@ -207,7 +295,8 @@ describe("row contracts and open readings", () => {
     });
     expect(start).toMatchObject({ vehicles: 1, charging: 1, skipped: 2 });
     const res = await c.mutation(api.migrate.importChunk, {
-      vehicleIds: start.vehicleIds,
+      runId: start.runId,
+      index: 0,
       income: [
         { platform: "Uber", amountMinor: 100, date: "2026-01-10" },
         { platform: "Uber", amountMinor: 100, date: "2026-02-30" },
@@ -225,7 +314,13 @@ describe("row contracts and open readings", () => {
       ],
       odometers: [{ date: "2026-01-10", startReading: 10, endReading: 5 }],
     });
-    expect(res).toEqual({ income: 1, expenses: 0, odometers: 0, skipped: 6 });
+    expect(res).toEqual({
+      income: 1,
+      expenses: 0,
+      odometers: 0,
+      skipped: 6,
+      alreadyImported: false,
+    });
   });
 
   it("rounds fractional v1 unit rates instead of dropping the row", async () => {
@@ -237,7 +332,8 @@ describe("row contracts and open readings", () => {
     });
     expect(start).toMatchObject({ charging: 1, skipped: 0 });
     const res = await c.mutation(api.migrate.importChunk, {
-      vehicleIds: [],
+      runId: start.runId,
+      index: 0,
       income: [],
       expenses: [
         {
@@ -265,7 +361,8 @@ describe("row contracts and open readings", () => {
       charging: [],
     });
     const res = await c.mutation(api.migrate.importChunk, {
-      vehicleIds: start.vehicleIds,
+      runId: start.runId,
+      index: 0,
       income: [],
       expenses: [],
       odometers: [
@@ -303,8 +400,8 @@ describe("R2-18: CLI entry points are internal, with no secret", () => {
     });
     expect(start.userId).toBe(A);
     await t.mutation(internal.migrate.importForUser, {
-      userId: A,
-      vehicleIds: start.vehicleIds,
+      runId: start.runId,
+      index: 0,
       ...ledger,
     });
     expect(await as(A).query(api.income.list, {})).toHaveLength(1);

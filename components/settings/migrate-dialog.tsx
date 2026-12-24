@@ -18,6 +18,7 @@ import {
 } from "@/components/ui/dialog";
 import { Label } from "@/components/ui/label";
 import { api } from "@/convex/_generated/api";
+import type { Id } from "@/convex/_generated/dataModel";
 import {
   chunkLedger,
   type MigrationPayload,
@@ -29,6 +30,27 @@ import {
 // Ledger rows per importChunk call: well inside Convex's per-mutation limits
 // (R1-12), so a large v1 database imports in several transactions.
 const CHUNK_ROWS = 1000;
+
+type Totals = { income: number; expenses: number; odometers: number };
+
+// A started run whose chunks didn't all commit: everything needed to resume.
+type Interrupted = {
+  data: MigrationPayload;
+  runId: Id<"migrationRuns">;
+  vehicles: number;
+  startSkipped: number;
+  imported: Totals;
+  chunksDone: number;
+  chunksTotal: number;
+  error: string;
+};
+
+const errorMessage = (err: unknown) =>
+  (err instanceof ConvexError
+    ? (err.data as { message?: string } | undefined)?.message
+    : err instanceof Error
+      ? err.message
+      : undefined) ?? "Migration failed";
 
 const isConfirmRequired = (err: unknown) =>
   err instanceof ConvexError &&
@@ -43,6 +65,9 @@ export function MigrateDialog() {
   const [progress, setProgress] = useState<string | null>(null);
   // Data read from the file, held while the user confirms a re-run (R1-13).
   const [pending, setPending] = useState<MigrationPayload | null>(null);
+  // A run that failed part-way, kept (even if the dialog is closed) so it can
+  // be continued without duplicating what already went in.
+  const [interrupted, setInterrupted] = useState<Interrupted | null>(null);
 
   async function readFile(f: File): Promise<MigrationPayload> {
     const initSqlJs = (await import("sql.js")).default;
@@ -67,25 +92,43 @@ export function MigrateDialog() {
     return mapV1(tables);
   }
 
-  async function run(data: MigrationPayload, confirm: boolean) {
-    const start = await importStart({
-      vehicles: data.vehicles,
-      charging: data.charging,
-      confirm,
-    });
+  // Send every chunk of a run. Chunks the server already committed are
+  // no-ops that report their earlier counts, so this both runs and resumes.
+  async function sendChunks(
+    data: MigrationPayload,
+    runId: Id<"migrationRuns">,
+    vehicles: number,
+    startSkipped: number,
+  ) {
     const chunks = chunkLedger(data, { maxRows: CHUNK_ROWS });
-    const total = { income: 0, expenses: 0, odometers: 0 };
-    let skipped = start.skipped + data.dropped;
-    for (const [i, chunk] of chunks.entries()) {
-      setProgress(`Importing… ${i + 1} of ${chunks.length}`);
-      const res = await importChunk({ vehicleIds: start.vehicleIds, ...chunk });
-      total.income += res.income;
-      total.expenses += res.expenses;
-      total.odometers += res.odometers;
-      skipped += res.skipped;
+    const imported: Totals = { income: 0, expenses: 0, odometers: 0 };
+    let skipped = startSkipped + data.dropped;
+    for (const [index, chunk] of chunks.entries()) {
+      setProgress(`Importing… ${index + 1} of ${chunks.length}`);
+      try {
+        const res = await importChunk({ runId, index, ...chunk });
+        imported.income += res.income;
+        imported.expenses += res.expenses;
+        imported.odometers += res.odometers;
+        skipped += res.skipped;
+      } catch (err) {
+        setInterrupted({
+          data,
+          runId,
+          vehicles,
+          startSkipped,
+          imported,
+          chunksDone: index,
+          chunksTotal: chunks.length,
+          error: errorMessage(err),
+        });
+        toast.error("The import stopped part-way. You can continue it.");
+        return;
+      }
     }
+    setInterrupted(null);
     toast.success(
-      `Imported ${total.income} income, ${total.expenses} expenses, ${total.odometers} mileage, ${start.vehicles} vehicles.` +
+      `Imported ${imported.income} income, ${imported.expenses} expenses, ${imported.odometers} mileage, ${vehicles} vehicles.` +
         (skipped > 0 ? ` Skipped ${skipped} invalid rows.` : ""),
     );
     setOpen(false);
@@ -95,19 +138,30 @@ export function MigrateDialog() {
   async function migrate(data: MigrationPayload, confirm: boolean) {
     setBusy(true);
     try {
-      await run(data, confirm);
+      const start = await importStart({
+        vehicles: data.vehicles,
+        charging: data.charging,
+        confirm,
+      });
+      await sendChunks(data, start.runId, start.vehicles, start.skipped);
     } catch (err) {
       if (!confirm && isConfirmRequired(err)) {
         setPending(data);
         return;
       }
-      const message =
-        err instanceof ConvexError
-          ? (err.data as { message?: string }).message
-          : err instanceof Error
-            ? err.message
-            : undefined;
-      toast.error(message ?? "Migration failed");
+      toast.error(errorMessage(err));
+    } finally {
+      setBusy(false);
+      setProgress(null);
+    }
+  }
+
+  async function onContinue() {
+    if (!interrupted) return;
+    const { data, runId, vehicles, startSkipped } = interrupted;
+    setBusy(true);
+    try {
+      await sendChunks(data, runId, vehicles, startSkipped);
     } finally {
       setBusy(false);
       setProgress(null);
@@ -162,6 +216,24 @@ export function MigrateDialog() {
             Accounts and preferences don&apos;t carry over.
           </DialogDescription>
         </DialogHeader>
+        {interrupted ? (
+          <div
+            role="alert"
+            className="space-y-1 rounded-md border border-destructive/40 p-3 text-sm"
+          >
+            <p className="font-medium">The import stopped part-way.</p>
+            <p className="text-muted-foreground">
+              Imported so far: {interrupted.vehicles} vehicles,{" "}
+              {interrupted.imported.income} income,{" "}
+              {interrupted.imported.expenses} expenses and{" "}
+              {interrupted.imported.odometers} mileage entries (
+              {interrupted.chunksDone} of {interrupted.chunksTotal} batches).
+              Continue import to send the rest; nothing already imported is
+              added twice.
+            </p>
+            <p className="text-muted-foreground">Error: {interrupted.error}</p>
+          </div>
+        ) : null}
         <div className="space-y-2">
           <Label htmlFor="v1-file">v1 database file</Label>
           <input
@@ -173,9 +245,15 @@ export function MigrateDialog() {
           />
         </div>
         <DialogFooter>
-          <Button onClick={onMigrate} disabled={busy || !file}>
-            {busy ? (progress ?? "Migrating…") : "Migrate"}
-          </Button>
+          {interrupted ? (
+            <Button onClick={onContinue} disabled={busy}>
+              {busy ? (progress ?? "Migrating…") : "Continue import"}
+            </Button>
+          ) : (
+            <Button onClick={onMigrate} disabled={busy || !file}>
+              {busy ? (progress ?? "Migrating…") : "Migrate"}
+            </Button>
+          )}
         </DialogFooter>
         <ConfirmDialog
           open={pending !== null}

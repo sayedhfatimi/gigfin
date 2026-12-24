@@ -14,6 +14,9 @@
  *   3. If the account already has income, expenses, mileage or shifts, the
  *      import stops rather than duplicating them; set MIGRATION_CONFIRM=1 to
  *      import anyway.
+ *   4. If a chunk fails part-way, the script prints a resume command: the same
+ *      command with MIGRATION_RUN_ID=<run id>. It re-sends every chunk of that
+ *      run; chunks already imported are skipped, so nothing is duplicated.
  *
  * It calls the internal mutations migrate:startForUser (vehicles and charging
  * vendors) and then migrate:importForUser once per chunk of ledger rows, each
@@ -38,15 +41,17 @@ const dbPath = process.env.SQLITE_PATH ?? `${process.env.HOME}/db.sqlite`;
 const email = process.env.MIGRATION_EMAIL;
 const userId = process.env.MIGRATION_USER_ID;
 const confirm = process.env.MIGRATION_CONFIRM === "1";
+const resumeRunId = process.env.MIGRATION_RUN_ID;
 
-if (!email && !userId) {
+if (!resumeRunId && !email && !userId) {
   throw new Error(
     "Set MIGRATION_EMAIL (the new account's sign-in email) or MIGRATION_USER_ID",
   );
 }
 
 // `convex run <fn> <json>` without a shell; returns the function's result.
-function convexRun(fn: string, args: unknown): unknown {
+// `onFail` runs before exiting when the call fails.
+function convexRun(fn: string, args: unknown, onFail?: () => void): unknown {
   const json = JSON.stringify(args);
   const proc = Bun.spawnSync(["bunx", "convex", "run", fn, json], {
     stdout: "pipe",
@@ -55,6 +60,7 @@ function convexRun(fn: string, args: unknown): unknown {
   if (proc.exitCode !== 0) {
     // convex run has already printed the function's error to stderr.
     console.error(`Stopped: convex run ${fn} failed.`);
+    onFail?.();
     process.exit(1);
   }
   const out = proc.stdout.toString().trim();
@@ -78,23 +84,30 @@ const data = mapV1(tables);
 console.log(
   `Read ${data.vehicles.length} vehicles, ${data.income.length} income, ${data.expenses.length} expenses, ${data.odometers.length} odometers, ${data.charging.length} charging vendors` +
     (data.dropped > 0
-      ? ` (${data.dropped} rows dropped: unknown v1 types).`
+      ? ` (${data.dropped} rows dropped: unknown v1 types or unreadable numbers).`
       : "."),
 );
 
-console.log("Importing vehicles and charging vendors…");
-const start = convexRun("migrate:startForUser", {
-  ...(email ? { email } : { userId }),
-  vehicles: data.vehicles,
-  charging: data.charging,
-  confirm,
-}) as {
-  userId: string;
-  vehicleIds: { oldId: string; id: string }[];
+type Start = {
+  runId: string;
   vehicles: number;
   charging: number;
   skipped: number;
 };
+
+let start: Start;
+if (resumeRunId) {
+  console.log(`Resuming migration run ${resumeRunId}…`);
+  start = { runId: resumeRunId, vehicles: 0, charging: 0, skipped: 0 };
+} else {
+  console.log("Importing vehicles and charging vendors…");
+  start = convexRun("migrate:startForUser", {
+    ...(email ? { email } : { userId }),
+    vehicles: data.vehicles,
+    charging: data.charging,
+    confirm,
+  }) as Start;
+}
 
 const chunks = chunkLedger(data, {
   maxRows: MAX_CHUNK_ROWS,
@@ -102,13 +115,20 @@ const chunks = chunkLedger(data, {
 });
 const total = { income: 0, expenses: 0, odometers: 0 };
 let skipped = start.skipped + data.dropped;
-for (const [i, chunk] of chunks.entries()) {
-  console.log(`Importing ledger chunk ${i + 1} of ${chunks.length}…`);
-  const res = convexRun("migrate:importForUser", {
-    userId: start.userId,
-    vehicleIds: start.vehicleIds,
-    ...chunk,
-  }) as typeof total & { skipped: number };
+for (const [index, chunk] of chunks.entries()) {
+  console.log(`Importing ledger chunk ${index + 1} of ${chunks.length}…`);
+  const res = convexRun(
+    "migrate:importForUser",
+    { runId: start.runId, index, ...chunk },
+    () => {
+      console.error(
+        `Imported ${index} of ${chunks.length} chunks so far (${total.income} income, ${total.expenses} expenses, ${total.odometers} odometers).`,
+      );
+      console.error(
+        `To resume without duplicating, run the same command with MIGRATION_RUN_ID=${start.runId}`,
+      );
+    },
+  ) as typeof total & { skipped: number; alreadyImported: boolean };
   total.income += res.income;
   total.expenses += res.expenses;
   total.odometers += res.odometers;
@@ -116,6 +136,9 @@ for (const [i, chunk] of chunks.entries()) {
 }
 
 console.log(
-  `Done: ${total.income} income, ${total.expenses} expenses, ${total.odometers} odometers, ${start.vehicles} vehicles, ${start.charging} charging vendors` +
+  `Done: ${total.income} income, ${total.expenses} expenses, ${total.odometers} odometers` +
+    (resumeRunId
+      ? ""
+      : `, ${start.vehicles} vehicles, ${start.charging} charging vendors`) +
     (skipped > 0 ? `; skipped ${skipped} invalid rows.` : "."),
 );
