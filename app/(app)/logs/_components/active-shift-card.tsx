@@ -12,11 +12,14 @@ import { userMessage } from "@/lib/errors";
 import {
   formatDate,
   formatDuration,
-  localNowMinutes,
   minutesToTime,
   timeToMinutes,
 } from "@/lib/format";
-import { shiftElapsedMinutes, shiftEndMode } from "@/lib/live-entries";
+import {
+  endShiftAt,
+  shiftElapsedMinutes,
+  shiftEndMode,
+} from "@/lib/live-entries";
 
 // The in-progress shift, with a live elapsed timer and one-tap End. A shift
 // that started a day or more ago asks for its end time instead (R3-05).
@@ -46,6 +49,18 @@ export function ActiveShiftCard({ shift }: { shift: Doc<"shifts"> }) {
     }
   }
 
+  // Decide again at the click: the displayed mode can be up to 30 s old.
+  function finishNow() {
+    const at = new Date();
+    const decision = endShiftAt(shift, at);
+    if (decision.mode === "ask") {
+      setNow(at);
+      toast.info("This shift has run a full day. Enter the time it ended.");
+      return;
+    }
+    return finish(decision.endMinutes);
+  }
+
   function finishAtTime() {
     const minutes = timeToMinutes(endTime);
     if (minutes === null) {
@@ -73,7 +88,7 @@ export function ActiveShiftCard({ shift }: { shift: Doc<"shifts"> }) {
           )}
         </div>
         {mode === "now" ? (
-          <Button onClick={() => finish(localNowMinutes())} disabled={busy}>
+          <Button onClick={finishNow} disabled={busy}>
             {busy ? "Saving…" : "End shift"}
           </Button>
         ) : (
