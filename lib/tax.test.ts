@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   computeTaxableProfit,
   estimateTax,
+  mileageAllowance,
   mileageAllowanceMinor,
   taxYearLabel,
 } from "./tax";
@@ -55,28 +56,169 @@ describe("estimateTax — UK", () => {
 
 describe("estimateTax — US", () => {
   it("includes self-employment tax", () => {
-    const e = estimateTax("US", 5_000_000); // $50,000
+    const e = estimateTax("US", 5_000_000, 2024); // $50,000
     expect(e.secondaryLabel).toBe("Self-employment tax");
     // SE tax = 50000*0.9235*0.153 = $7,064.78 → 706478 minor
     expect(e.secondaryTaxMinor).toBe(706_478);
     expect(e.incomeTaxMinor).toBeGreaterThan(0);
     expect(e.totalTaxMinor).toBe(e.incomeTaxMinor + e.secondaryTaxMinor);
   });
+
+  it("takes the 20% QBI deduction below the threshold (2024, $50k)", () => {
+    // AGI 50,000 - 3,532.39 = 46,467.61; before QBI 46,467.61 - 14,600
+    // = 31,867.61; QBI 20% x 31,867.61 = 6,373.52; taxable 25,494.09:
+    // 11,600@10% + 13,894.09@12% = $2,827.29
+    const e = estimateTax("US", 5_000_000, 2024);
+    expect(e.qbiDeductionMinor).toBe(637_352);
+    expect(e.incomeTaxMinor).toBe(282_729);
+    expect(e.notes).toEqual([]);
+  });
+
+  it("charges no SE tax when net earnings are under $400", () => {
+    // $300 profit: 300 x 92.35% = 277.05 < 400 (Schedule SE line 4c)
+    const e = estimateTax("US", 30_000, 2024);
+    expect(e.secondaryTaxMinor).toBe(0);
+    expect(e.totalTaxMinor).toBe(0);
+    // $500 profit: 461.75 >= 400, so 461.75 x 15.3% = $70.65
+    expect(estimateTax("US", 50_000, 2024).secondaryTaxMinor).toBe(7_065);
+  });
+
+  it("adds 0.9% Additional Medicare tax over $200,000 (2024, $300k)", () => {
+    // SE income 277,050; (277,050 - 200,000) x 0.9% = $693.45
+    const e = estimateTax("US", 30_000_000, 2024);
+    expect(e.additionalMedicareMinor).toBe(69_345);
+    // SS capped at 168,600: 20,906.40 + 277,050 x 2.9% = 28,940.85
+    expect(e.secondaryTaxMinor).toBe(2_894_085);
+    expect(e.totalTaxMinor).toBe(
+      e.incomeTaxMinor + e.secondaryTaxMinor + e.additionalMedicareMinor,
+    );
+  });
+
+  it("states that QBI is not estimated above the threshold", () => {
+    // Before QBI: 300,000 - 14,470.43 - 14,600 = 270,929.58 > 191,950.
+    // 55,678.50 + 35% x (270,929.58 - 243,725) = $65,200.10
+    const e = estimateTax("US", 30_000_000, 2024);
+    expect(e.qbiDeductionMinor).toBe(0);
+    expect(e.incomeTaxMinor).toBe(6_520_010);
+    expect(e.notes.join(" ")).toMatch(/QBI deduction not estimated/);
+    expect(e.notes.join(" ")).toMatch(/\$191,950/);
+  });
+
+  it("uses the requested year's own rates", () => {
+    // $40,000 in 2026: SE 36,940 x 15.3% = 5,651.82; AGI 37,174.09;
+    // before QBI 21,074.09; QBI 4,214.82; taxable 16,859.27:
+    // 1,240 + 12% x 4,459.27 = $1,775.11
+    const e26 = estimateTax("US", 4_000_000, 2026);
+    expect(e26.taxYear).toBe("2026");
+    expect(e26.ratesTaxYear).toBe("2026");
+    expect(e26.secondaryTaxMinor).toBe(565_182);
+    expect(e26.incomeTaxMinor).toBe(177_511);
+    // Same profit in 2025: before QBI 37,174.09 - 15,750 = 21,424.09;
+    // QBI 4,284.82; taxable 17,139.27: 1,192.50 + 12% x 5,214.27 = $1,818.21
+    expect(estimateTax("US", 4_000_000, 2025).incomeTaxMinor).toBe(181_821);
+  });
+
+  it("applies the $400 minimum QBI deduction from 2026", () => {
+    // $18,000 in 2026: SE 2,543.32; AGI 16,728.34; before QBI 628.34;
+    // 20% = 125.67 < 400 and QBI >= 1,000, so 400; taxable 228.34 → $22.83
+    const e = estimateTax("US", 1_800_000, 2026);
+    expect(e.qbiDeductionMinor).toBe(40_000);
+    expect(e.incomeTaxMinor).toBe(2_283);
+    // 2025 has no minimum: before QBI 978.34, QBI 195.67, tax $78.27
+    const e25 = estimateTax("US", 1_800_000, 2025);
+    expect(e25.qbiDeductionMinor).toBe(19_567);
+    expect(e25.incomeTaxMinor).toBe(7_827);
+  });
+
+  it("falls back to the nearest table with a 'rates as of' note", () => {
+    const later = estimateTax("US", 5_000_000, 2031);
+    expect(later.taxYear).toBe("2031");
+    expect(later.ratesTaxYear).toBe("2027");
+    expect(later.notes).toContain(
+      "Rates as of 2027: GigFin has no 2031 rates yet.",
+    );
+    const earlier = estimateTax("US", 5_000_000, 2020);
+    expect(earlier.ratesTaxYear).toBe("2024");
+    expect(earlier.notes).toContain(
+      "Rates as of 2024: GigFin has no 2020 rates.",
+    );
+  });
+});
+
+describe("estimateTax — UK by tax year", () => {
+  it("uses the 9% Class 4 main rate in 2023/24 and 6% from 2024/25", () => {
+    // £30,000: 17,430 above the lower profits limit
+    expect(estimateTax("UK", 3_000_000, 2023).secondaryTaxMinor).toBe(156_870);
+    expect(estimateTax("UK", 3_000_000, 2024).secondaryTaxMinor).toBe(104_580);
+  });
+
+  it("notes when a UK tax year has no table", () => {
+    const e = estimateTax("UK", 3_000_000, 2027);
+    expect(e.taxYear).toBe("2027/28");
+    expect(e.ratesTaxYear).toBe("2026/27");
+    expect(e.notes).toContain(
+      "Rates as of 2026/27: GigFin has no 2027/28 rates yet.",
+    );
+    expect(estimateTax("UK", 3_000_000, 2026).notes).toEqual([]);
+  });
 });
 
 describe("mileageAllowanceMinor", () => {
-  it("applies UK tiered AMAP rates", () => {
+  it("applies UK tiered rates: 45p before 2026/27", () => {
     // 12,000 miles: 10,000@45p + 2,000@25p = £5,000
-    expect(mileageAllowanceMinor("UK", 12_000)).toBe(500_000);
-    expect(mileageAllowanceMinor("UK", 5_000)).toBe(225_000);
+    expect(mileageAllowanceMinor("UK", 12_000, 2025)).toBe(500_000);
+    expect(mileageAllowanceMinor("UK", 5_000, 2024)).toBe(225_000);
   });
 
-  it("applies the US flat IRS rate", () => {
-    expect(mileageAllowanceMinor("US", 1_000)).toBe(67_000);
+  it("applies the 55p UK rate from 2026/27", () => {
+    // HMRC's own example: 11,000 miles = 10,000@55p + 1,000@25p = £5,750
+    expect(mileageAllowanceMinor("UK", 11_000, 2026)).toBe(575_000);
+  });
+
+  it("applies each year's US IRS rate", () => {
+    expect(mileageAllowanceMinor("US", 1_000, 2024)).toBe(67_000);
+    expect(mileageAllowanceMinor("US", 1_000, 2025)).toBe(70_000);
+  });
+
+  it("splits US 2026 miles at 1 July (72.5¢ then 76¢)", () => {
+    const miles = [
+      { date: "2026-03-01", miles: 1_000 },
+      { date: "2026-06-30", miles: 10 },
+      { date: "2026-07-01", miles: 1_000 },
+    ];
+    expect(mileageAllowanceMinor("US", miles, 2026)).toBe(149_225);
+  });
+
+  it("notes when the IRS rate for a date is not known yet", () => {
+    const a = mileageAllowance(
+      "US",
+      [{ date: "2027-02-01", miles: 100 }],
+      2027,
+    );
+    expect(a.allowanceMinor).toBe(7_600);
+    expect(a.notes).toContain(
+      "Mileage rate as of 2026 (76¢ a mile): GigFin has no 2027 IRS rate yet.",
+    );
+    const b = mileageAllowance(
+      "US",
+      [{ date: "2026-02-01", miles: 100 }],
+      2026,
+    );
+    expect(b.notes).toEqual([]);
+  });
+
+  it("caps the UK 10,000-mile tier across the whole tax year", () => {
+    const miles = [
+      { date: "2026-05-01", miles: 6_000 },
+      { date: "2026-09-01", miles: 6_000 },
+    ];
+    // 10,000@55p + 2,000@25p = £6,000
+    expect(mileageAllowanceMinor("UK", miles, 2026)).toBe(600_000);
   });
 
   it("returns zero for no miles", () => {
-    expect(mileageAllowanceMinor("UK", 0)).toBe(0);
+    expect(mileageAllowanceMinor("UK", 0, 2026)).toBe(0);
+    expect(mileageAllowanceMinor("US", [], 2026)).toBe(0);
   });
 });
 
@@ -97,6 +239,7 @@ describe("computeTaxableProfit", () => {
   it("excludes fines and uses actual vehicle costs when they beat mileage", () => {
     const bd = computeTaxableProfit({
       jurisdiction: "UK",
+      taxYear: 2025,
       incomeMinor: 740_468,
       byCategory: pdfCategories,
       miles: 5_635,
@@ -114,6 +257,7 @@ describe("computeTaxableProfit", () => {
   it("swaps to the mileage allowance when it beats actual vehicle costs", () => {
     const bd = computeTaxableProfit({
       jurisdiction: "UK",
+      taxYear: 2025,
       incomeMinor: 5_000_000,
       byCategory: [
         { expenseType: "fuel_charging", amountMinor: 50_000 },
@@ -128,6 +272,24 @@ describe("computeTaxableProfit", () => {
     // other deductible (phone 10,000) + mileage 500,000
     expect(bd.allowableExpenseMinor).toBe(510_000);
     expect(bd.taxableProfitMinor).toBe(4_490_000);
+    expect(bd.businessMiles).toBe(12_000);
+  });
+
+  it("takes dated miles and reports the mileage notes", () => {
+    const bd = computeTaxableProfit({
+      jurisdiction: "US",
+      taxYear: 2027,
+      incomeMinor: 5_000_000,
+      byCategory: [],
+      miles: [
+        { date: "2027-01-10", miles: 600 },
+        { date: "2027-03-10", miles: 400 },
+      ],
+    });
+    expect(bd.businessMiles).toBe(1_000);
+    expect(bd.mileageAllowanceMinor).toBe(76_000);
+    expect(bd.vehicleMethod).toBe("mileage");
+    expect(bd.mileageNotes).toHaveLength(1);
   });
 
   it("never returns a negative taxable profit", () => {
@@ -142,9 +304,9 @@ describe("computeTaxableProfit", () => {
 });
 
 describe("taxYearLabel", () => {
-  it("maps a UK calendar year to the Apr–Apr tax year", () => {
-    expect(taxYearLabel("UK", 2026)).toBe("2025/26");
-    expect(taxYearLabel("UK", 2025)).toBe("2024/25");
+  it("names a UK tax year by the year it starts in", () => {
+    expect(taxYearLabel("UK", 2026)).toBe("2026/27");
+    expect(taxYearLabel("UK", 2025)).toBe("2025/26");
   });
 
   it("uses the calendar year itself for the US", () => {
@@ -152,12 +314,15 @@ describe("taxYearLabel", () => {
   });
 });
 
-describe("estimateTax — derived tax-year label", () => {
-  it("derives the label when a calendar year is supplied", () => {
-    expect(estimateTax("UK", 3_000_000, 2026).taxYear).toBe("2025/26");
+describe("estimateTax — tax-year label", () => {
+  it("labels the estimate with the requested tax year", () => {
+    expect(estimateTax("UK", 3_000_000, 2026).taxYear).toBe("2026/27");
+    expect(estimateTax("US", 3_000_000, 2026).taxYear).toBe("2026");
   });
 
-  it("falls back to the fixed label when no year is supplied", () => {
-    expect(estimateTax("UK", 3_000_000).taxYear).toBe("2024/25");
+  it("uses the latest table when no year is supplied", () => {
+    const e = estimateTax("UK", 3_000_000);
+    expect(e.taxYear).toBe("2026/27");
+    expect(e.ratesTaxYear).toBe("2026/27");
   });
 });
