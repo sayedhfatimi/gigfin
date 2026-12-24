@@ -12,6 +12,8 @@ export const ERROR_CODES = {
   // The action needs the user's explicit go-ahead (e.g. re-running the v1
   // migration on an account that already has data); retry with confirm.
   CONFIRM_REQUIRED: "CONFIRM_REQUIRED",
+  // A v1 migration run is unfinished: continue or discard it first.
+  MIGRATION_IN_PROGRESS: "MIGRATION_IN_PROGRESS",
 } as const;
 
 export type ErrorCode = (typeof ERROR_CODES)[keyof typeof ERROR_CODES];

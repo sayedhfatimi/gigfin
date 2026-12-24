@@ -14,16 +14,19 @@ import {
 
 export type V1Row = Record<string, unknown>;
 
-// The v1 queries, one per table. A missing table reads as no rows.
+// The v1 queries, one per table, in a fixed row order so the same file always
+// maps to the same payload and the same chunks (resuming checks both by hash).
+// A missing table reads as no rows.
 export const V1_QUERIES = {
-  vehicles: "SELECT id, label, vehicle_type, is_default FROM vehicle_profiles",
-  income: "SELECT platform, amount, date FROM income",
+  vehicles:
+    "SELECT id, label, vehicle_type, is_default FROM vehicle_profiles ORDER BY rowid",
+  income: "SELECT platform, amount, date FROM income ORDER BY rowid",
   expenses:
-    "SELECT expense_type, amount_minor, paid_at, vehicle_profile_id, notes, unit_rate_minor, unit_rate_unit FROM expenses",
+    "SELECT expense_type, amount_minor, paid_at, vehicle_profile_id, notes, unit_rate_minor, unit_rate_unit FROM expenses ORDER BY rowid",
   odometers:
-    "SELECT date, start_reading, end_reading, vehicle_profile_id, notes FROM odometers",
+    "SELECT date, start_reading, end_reading, vehicle_profile_id, notes FROM odometers ORDER BY rowid",
   charging:
-    "SELECT label, unit_rate_minor, unit_rate_unit FROM charging_vendors",
+    "SELECT label, unit_rate_minor, unit_rate_unit FROM charging_vendors ORDER BY rowid",
 } as const;
 
 export type V1Tables = { [K in keyof typeof V1_QUERIES]: V1Row[] };
@@ -216,4 +219,46 @@ export function chunkLedger(
   for (const r of ledger.odometers) push("odometers", r);
   if (rows > 0) chunks.push(cur);
   return chunks;
+}
+
+// JSON with object keys sorted at every level (undefined fields dropped), so
+// the same data always serialises to the same text wherever it is hashed.
+export function canonicalJson(value: unknown): string {
+  if (Array.isArray(value)) {
+    return `[${value.map((v) => canonicalJson(v ?? null)).join(",")}]`;
+  }
+  if (value !== null && typeof value === "object") {
+    const entries = Object.entries(value as Record<string, unknown>)
+      .filter(([, v]) => v !== undefined)
+      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+      .map(([k, v]) => `${JSON.stringify(k)}:${canonicalJson(v)}`);
+    return `{${entries.join(",")}}`;
+  }
+  return JSON.stringify(value);
+}
+
+// Hex SHA-256 of a value's canonical JSON (Web Crypto: browser, Bun, Convex).
+export async function contentHash(value: unknown): Promise<string> {
+  const bytes = new TextEncoder().encode(canonicalJson(value));
+  const digest = await crypto.subtle.digest("SHA-256", bytes);
+  return Array.from(new Uint8Array(digest), (b) =>
+    b.toString(16).padStart(2, "0"),
+  ).join("");
+}
+
+// The hash a migration run records for the whole file: resuming with a
+// different file is refused.
+export function payloadHash(payload: MigrationPayload): Promise<string> {
+  const { vehicles, charging, income, expenses, odometers } = payload;
+  return contentHash({ vehicles, charging, income, expenses, odometers });
+}
+
+// The hash of one chunk's rows, recorded when it commits.
+export function chunkHash(chunk: {
+  income: readonly unknown[];
+  expenses: readonly unknown[];
+  odometers: readonly unknown[];
+}): Promise<string> {
+  const { income, expenses, odometers } = chunk;
+  return contentHash({ income, expenses, odometers });
 }

@@ -1,30 +1,34 @@
 import { v } from "convex/values";
 import { z } from "zod";
+import { chunkHash } from "../lib/migrate-v1";
 import { minorUnits } from "../lib/schemas/common";
 import { expenseFields } from "../lib/schemas/expense";
 import { incomeSchema } from "../lib/schemas/income";
 import { odometerImportRowSchema } from "../lib/schemas/odometer";
 import { components } from "./_generated/api";
-import type { Id } from "./_generated/dataModel";
-import type { MutationCtx } from "./_generated/server";
+import type { Doc, Id } from "./_generated/dataModel";
+import type { MutationCtx, QueryCtx } from "./_generated/server";
 import { internalMutation } from "./_generated/server";
 import { authComponent } from "./auth";
 import { UNIT_RATE_UNITS, VEHICLE_TYPES } from "./lib/constants";
 import { appError, ERROR_CODES } from "./lib/errors";
-import { authedMutationV } from "./lib/functions";
+import { authedMutationV, authedQueryV } from "./lib/functions";
 import { requireOwner } from "./lib/owner";
 
 // One-time GigFin v1 import, in two steps so no single transaction has to
 // hold the whole ledger (R1-12, R2-09):
 //   1. start: vehicles and charging vendors, in one transaction; records a
-//      migration run holding the old -> new vehicle id map and returns its id.
-//      Refused when the account already has ledger data unless the caller
-//      confirms (R1-13).
+//      migration run holding the old -> new vehicle id map, the hash of the
+//      whole payload and its chunk count, and returns its id. Refused while
+//      an earlier run is unfinished, and, unless the caller confirms, when the
+//      account already has ledger data or an earlier run (whose vehicles and
+//      vendors went in) (R1-13).
 //   2. chunk (repeated): income, expenses and odometer readings, each with the
-//      run id and its chunk index. A committed chunk is recorded, so a failed
-//      import resumes by re-sending every chunk of the same run: committed
-//      ones are skipped, nothing is duplicated, and resuming never meets the
-//      re-run guard.
+//      run id, the payload hash and its chunk index. A committed chunk records
+//      its content hash, so a failed import resumes by re-sending every chunk
+//      of the same run: committed ones are skipped, nothing is duplicated, a
+//      different file or chunk is refused, and resuming never meets the guard.
+//      A run is finished when every chunk has committed, or once discarded.
 // The browser dialog calls importStart/importChunk for the signed-in user; the
 // operator CLI (scripts/migrate-sqlite.ts) calls the internal startForUser /
 // importForUser with the deployment admin key, so there's no public endpoint
@@ -106,6 +110,8 @@ const ledgerArgs = {
 };
 
 type StartData = {
+  payloadHash: string;
+  chunkCount: number;
   vehicles: {
     oldId: string;
     label: string;
@@ -117,6 +123,7 @@ type StartData = {
 };
 type ChunkData = {
   runId: Id<"migrationRuns">;
+  payloadHash: string;
   index: number;
   income: unknown[];
   expenses: unknown[];
@@ -134,6 +141,18 @@ async function hasLedgerData(ctx: MutationCtx, userId: string) {
   return false;
 }
 
+const isUnfinished = (run: Doc<"migrationRuns">) =>
+  run.completedAt === undefined && run.discardedAt === undefined;
+
+// The caller's runs, newest first.
+async function runsOf(ctx: QueryCtx, userId: string) {
+  return ctx.db
+    .query("migrationRuns")
+    .withIndex("by_user", (q) => q.eq("userId", userId))
+    .order("desc")
+    .collect();
+}
+
 async function hasOpenReading(ctx: MutationCtx, userId: string) {
   const rows = await ctx.db
     .query("odometers")
@@ -147,10 +166,24 @@ export async function applyStart(
   userId: string,
   data: StartData,
 ) {
-  if (!data.confirm && (await hasLedgerData(ctx, userId))) {
+  if (!Number.isInteger(data.chunkCount) || data.chunkCount < 0) {
+    throw appError(ERROR_CODES.INVALID_INPUT, "Invalid chunk count.");
+  }
+  const runs = await runsOf(ctx, userId);
+  const unfinished = runs.find(isUnfinished);
+  if (unfinished) {
+    throw appError(
+      ERROR_CODES.MIGRATION_IN_PROGRESS,
+      `An earlier import (run ${unfinished._id}) hasn't finished. Continue it with the same file, or discard it, before starting another.`,
+    );
+  }
+  if (
+    !data.confirm &&
+    (runs.length > 0 || (await hasLedgerData(ctx, userId)))
+  ) {
     throw appError(
       ERROR_CODES.CONFIRM_REQUIRED,
-      "This account already has income, expenses, mileage or shifts. Importing again adds a second copy of your v1 data.",
+      "This account already has imported or logged data. Importing again adds a second copy of your v1 data.",
     );
   }
   const now = Date.now();
@@ -198,7 +231,14 @@ export async function applyStart(
     runId: await ctx.db.insert("migrationRuns", {
       userId,
       vehicleIds,
+      payloadHash: data.payloadHash,
+      chunkCount: data.chunkCount,
+      committed: 0,
+      vehicles: vehicles.length,
+      charging,
       createdAt: now,
+      // A file with no ledger rows is finished at once.
+      completedAt: data.chunkCount === 0 ? now : undefined,
     }),
     vehicles: vehicles.length,
     charging,
@@ -213,9 +253,20 @@ export async function applyChunk(
   data: ChunkData,
 ) {
   const run = requireOwner(userId, await ctx.db.get(data.runId));
-  if (!Number.isInteger(data.index) || data.index < 0) {
+  if (data.payloadHash !== run.payloadHash) {
+    throw appError(
+      ERROR_CODES.INVALID_INPUT,
+      "This isn't the same v1 file as the import you're continuing. Choose the original file, or discard that import.",
+    );
+  }
+  if (
+    !Number.isInteger(data.index) ||
+    data.index < 0 ||
+    data.index >= run.chunkCount
+  ) {
     throw appError(ERROR_CODES.INVALID_INPUT, "Invalid chunk index.");
   }
+  const hash = await chunkHash(data);
   // Already committed (a resume re-sends every chunk): report, don't re-insert.
   const done = await ctx.db
     .query("migrationChunks")
@@ -224,6 +275,12 @@ export async function applyChunk(
     )
     .unique();
   if (done) {
+    if (done.hash !== hash) {
+      throw appError(
+        ERROR_CODES.INVALID_INPUT,
+        "This batch doesn't match the one already imported for this run. Continue with the original file and the same tool (app or script) that started it.",
+      );
+    }
     return {
       income: done.income,
       expenses: done.expenses,
@@ -231,6 +288,13 @@ export async function applyChunk(
       skipped: done.skipped,
       alreadyImported: true,
     };
+  }
+
+  if (run.discardedAt !== undefined) {
+    throw appError(
+      ERROR_CODES.INVALID_INPUT,
+      "This import was discarded and can't be continued.",
+    );
   }
 
   const now = Date.now();
@@ -302,23 +366,34 @@ export async function applyChunk(
   await ctx.db.insert("migrationChunks", {
     runId: run._id,
     index: data.index,
+    hash,
     ...counts,
+  });
+  const committed = run.committed + 1;
+  await ctx.db.patch(run._id, {
+    committed,
+    completedAt: committed >= run.chunkCount ? now : undefined,
   });
   return { ...counts, alreadyImported: false };
 }
 
 // In-app import for the signed-in user (the "Migrate from GigFin v1" dialog).
+const startArgs = {
+  vehicles: vehiclesArg,
+  charging: chargingArg,
+  payloadHash: v.string(),
+  chunkCount: v.number(),
+  confirm: v.optional(v.boolean()),
+};
+
 export const importStart = authedMutationV({
-  args: {
-    vehicles: vehiclesArg,
-    charging: chargingArg,
-    confirm: v.optional(v.boolean()),
-  },
+  args: startArgs,
   handler: (ctx, args) => applyStart(ctx, ctx.userId, args),
 });
 
 const chunkArgs = {
   runId: v.id("migrationRuns"),
+  payloadHash: v.string(),
   index: v.number(),
   ...ledgerArgs,
 };
@@ -328,6 +403,51 @@ const chunkArgs = {
 export const importChunk = authedMutationV({
   args: chunkArgs,
   handler: (ctx, args) => applyChunk(ctx, ctx.userId, args),
+});
+
+async function runSummary(ctx: QueryCtx, run: Doc<"migrationRuns">) {
+  const chunks = await ctx.db
+    .query("migrationChunks")
+    .withIndex("by_run_index", (q) => q.eq("runId", run._id))
+    .collect();
+  return {
+    runId: run._id,
+    payloadHash: run.payloadHash,
+    chunkCount: run.chunkCount,
+    committedIndices: chunks.map((c) => c.index),
+    vehicles: run.vehicles,
+    charging: run.charging,
+    imported: {
+      income: chunks.reduce((n, c) => n + c.income, 0),
+      expenses: chunks.reduce((n, c) => n + c.expenses, 0),
+      odometers: chunks.reduce((n, c) => n + c.odometers, 0),
+    },
+    createdAt: run.createdAt,
+  };
+}
+
+// The caller's latest unfinished run, if any, so the dialog can offer to
+// continue it (with the same file) or discard it, even after a reload.
+export const unfinishedRun = authedQueryV({
+  args: {},
+  handler: async (ctx) => {
+    const run = (await runsOf(ctx, ctx.userId)).find(isUnfinished);
+    return run ? runSummary(ctx, run) : null;
+  },
+});
+
+// Give up on an unfinished run: what it imported stays; it can't be
+// continued, and a new import needs the usual confirmation.
+async function discard(ctx: MutationCtx, run: Doc<"migrationRuns">) {
+  if (isUnfinished(run)) {
+    await ctx.db.patch(run._id, { discardedAt: Date.now() });
+  }
+}
+
+export const discardRun = authedMutationV({
+  args: { runId: v.id("migrationRuns") },
+  handler: async (ctx, { runId }) =>
+    discard(ctx, requireOwner(ctx.userId, await ctx.db.get(runId))),
 });
 
 // The CLI names the target account by its sign-in email, or by user id. The
@@ -357,17 +477,53 @@ async function resolveUser(
 
 // CLI (scripts/migrate-sqlite.ts): step 1 for an account named by email or id.
 // Internal: only callable with the deployment admin key (`convex run`).
+const targetArgs = {
+  userId: v.optional(v.string()),
+  email: v.optional(v.string()),
+};
+
 export const startForUser = internalMutation({
-  args: {
-    userId: v.optional(v.string()),
-    email: v.optional(v.string()),
-    vehicles: vehiclesArg,
-    charging: chargingArg,
-    confirm: v.optional(v.boolean()),
-  },
+  args: { ...targetArgs, ...startArgs },
   handler: async (ctx, { userId, email, ...data }) => {
     const resolved = await resolveUser(ctx, { userId, email });
     return { userId: resolved, ...(await applyStart(ctx, resolved, data)) };
+  },
+});
+
+// CLI resume: the run must belong to the account the operator names, and the
+// file must be the one the run started with.
+export const resumeForUser = internalMutation({
+  args: {
+    ...targetArgs,
+    runId: v.id("migrationRuns"),
+    payloadHash: v.string(),
+    chunkCount: v.number(),
+  },
+  handler: async (ctx, { userId, email, runId, payloadHash, chunkCount }) => {
+    const owner = await resolveUser(ctx, { userId, email });
+    const run = requireOwner(owner, await ctx.db.get(runId));
+    if (run.payloadHash !== payloadHash || run.chunkCount !== chunkCount) {
+      throw appError(
+        ERROR_CODES.INVALID_INPUT,
+        "This isn't the same v1 file as the import you're continuing. Use the original file, or discard that import.",
+      );
+    }
+    if (run.discardedAt !== undefined) {
+      throw appError(
+        ERROR_CODES.INVALID_INPUT,
+        "This import was discarded and can't be continued.",
+      );
+    }
+    return runSummary(ctx, run);
+  },
+});
+
+// CLI: discard an unfinished run of the named account.
+export const discardForUser = internalMutation({
+  args: { ...targetArgs, runId: v.id("migrationRuns") },
+  handler: async (ctx, { userId, email, runId }) => {
+    const owner = await resolveUser(ctx, { userId, email });
+    await discard(ctx, requireOwner(owner, await ctx.db.get(runId)));
   },
 });
 

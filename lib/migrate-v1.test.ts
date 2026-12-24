@@ -1,5 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { chunkLedger, mapV1, type V1Tables, v1Date } from "./migrate-v1";
+import {
+  canonicalJson,
+  chunkHash,
+  chunkLedger,
+  mapV1,
+  V1_QUERIES,
+  type V1Tables,
+  v1Date,
+} from "./migrate-v1";
 
 const empty: V1Tables = {
   vehicles: [],
@@ -205,6 +213,41 @@ describe("chunkLedger byte budget", () => {
     for (const c of chunks) {
       const bytes = c.expenses.reduce((n, r) => n + utf8(r) + 1, 0);
       expect(bytes).toBeLessThanOrEqual(maxBytes);
+    }
+  });
+});
+
+describe("content hashes", () => {
+  it("canonical JSON ignores key order and undefined fields", () => {
+    expect(canonicalJson({ b: 1, a: [{ d: undefined, c: "x" }] })).toBe(
+      '{"a":[{"c":"x"}],"b":1}',
+    );
+  });
+
+  it("hashes equal data equally and different data differently", async () => {
+    const a = await chunkHash({
+      income: [{ platform: "Uber", amountMinor: 1, date: "2026-01-01" }],
+      expenses: [],
+      odometers: [],
+    });
+    const b = await chunkHash({
+      odometers: [],
+      expenses: [],
+      income: [{ date: "2026-01-01", amountMinor: 1, platform: "Uber" }],
+    });
+    const c = await chunkHash({
+      income: [{ platform: "Uber", amountMinor: 2, date: "2026-01-01" }],
+      expenses: [],
+      odometers: [],
+    });
+    expect(a).toMatch(/^[0-9a-f]{64}$/);
+    expect(a).toBe(b);
+    expect(a).not.toBe(c);
+  });
+
+  it("every v1 query has a fixed row order", () => {
+    for (const sql of Object.values(V1_QUERIES)) {
+      expect(sql).toMatch(/ORDER BY rowid$/);
     }
   });
 });
