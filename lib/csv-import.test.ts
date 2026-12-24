@@ -117,6 +117,26 @@ describe("row builders report skipped lines (R4-08)", () => {
     expect(out.skipped).toEqual([4, 5]);
   });
 
+  it("applies the server's limits too, so the server has nothing to skip", () => {
+    // Shift notes are at most 500 characters (after trimming), platforms 80.
+    const shifts = buildShiftRows(
+      [
+        `2026-01-01,540,600,,${"n".repeat(501)}`,
+        `2026-01-02,540,600,,  ${"n".repeat(500)}  `,
+        `2026-01-03,540,600,${"p".repeat(81)},`,
+      ].join("\n"),
+    );
+    expect(shifts.skipped).toEqual([1, 3]);
+    expect(shifts.rows).toHaveLength(1);
+    // Amounts above Number.MAX_SAFE_INTEGER minor units are refused.
+    expect(
+      buildIncomeRows("2026-01-01,Uber,99999999999999999999\n").skipped,
+    ).toEqual([1]);
+    expect(
+      buildExpenseRows("2026-01-01,parking,99999999999999999999\n").skipped,
+    ).toEqual([1]);
+  });
+
   it("a first row that isn't data is a header, not a skipped row", () => {
     expect(buildIncomeRows("Date,Platform,Amount\n").skipped).toEqual([]);
     expect(buildIncomeRows("2026-01-01,Uber,x\n").skipped).toEqual([1]);
@@ -204,7 +224,7 @@ describe("importSummary (R4-08)", () => {
         skippedLines: [],
       }).message,
     ).toBe(
-      "Imported 8 shift rows. The server skipped 2 rows (only one shift can be open at a time, so extra open shifts are skipped).",
+      "Imported 8 shift rows. The server skipped 2 rows (for example, only one shift can be open at a time).",
     );
     expect(
       importSummary({
@@ -214,7 +234,7 @@ describe("importSummary (R4-08)", () => {
         skippedLines: [],
       }).message,
     ).toBe(
-      "Imported 4 mileage rows. The server skipped 1 row (only one trip can be open at a time, so extra open trips are skipped).",
+      "Imported 4 mileage rows. The server skipped 1 row (for example, only one trip can be open at a time).",
     );
     expect(
       importSummary({

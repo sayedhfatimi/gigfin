@@ -133,3 +133,11 @@ describe("parseUnitRate (R4-12)", () => {
     expect(parseUnitRate("").ok).toBe(false);
   });
 });
+
+describe("parseNonNegativeAmount limits", () => {
+  it("refuses amounts beyond safe integer minor units", () => {
+    const res = parseNonNegativeAmount("99999999999999999999");
+    expect(res.ok).toBe(false);
+    if (!res.ok) expect(res.message).toMatch(/too large/);
+  });
+});
