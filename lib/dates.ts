@@ -83,7 +83,10 @@ export function getTimeframeRange(
     case "yearToDate":
       return { start: `${reference.slice(0, 4)}-01-01`, end };
     case "last12Months": {
-      const d = toUTC(reference);
+      // The day after the reference, 12 months back: the window holds one
+      // anniversary only (365 or 366 days), so consecutive windows never
+      // overlap. Stepping from the next day also keeps 29 Feb exact.
+      const d = toUTC(addDaysISO(reference, 1));
       d.setUTCMonth(d.getUTCMonth() - 12);
       return { start: fromUTC(d), end };
     }

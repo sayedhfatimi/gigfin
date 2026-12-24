@@ -39,11 +39,28 @@ describe("getTimeframeRange", () => {
     });
   });
 
-  it("last12Months rolls back a year", () => {
+  it("last12Months covers exactly the last 12 months, one anniversary only", () => {
     expect(getTimeframeRange("last12Months", REF)).toEqual({
-      start: "2025-06-11",
+      start: "2025-06-12",
       end: "2026-06-11",
     });
+    // Month and leap-day ends: 365 or 366 days, never both anniversaries.
+    expect(getTimeframeRange("last12Months", "2026-01-31").start).toBe(
+      "2025-02-01",
+    );
+    expect(getTimeframeRange("last12Months", "2028-02-29").start).toBe(
+      "2027-03-01",
+    );
+    expect(getTimeframeRange("last12Months", "2026-12-31").start).toBe(
+      "2026-01-01",
+    );
+  });
+
+  it("consecutive last12Months windows never count a day twice", () => {
+    const today = getTimeframeRange("last12Months", "2026-06-11");
+    const yearAgo = getTimeframeRange("last12Months", "2025-06-11");
+    expect(inRange(yearAgo.end, today)).toBe(false);
+    expect(addDaysISO(yearAgo.end, 1)).toBe(today.start);
   });
 
   it("all covers everything up to the reference", () => {
