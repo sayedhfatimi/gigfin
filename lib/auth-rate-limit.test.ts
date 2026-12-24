@@ -1,14 +1,17 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   ACCOUNT_BACKSTOP_RULE,
   ACCOUNT_IP_RULE,
   ACCOUNT_RULE,
+  betterAuthLog,
   checksFor,
   decide,
   emailAccount,
   IP_FAILURE_RULE,
+  isWriteConflict,
   type Rule,
   refund,
+  retryOnConflict,
 } from "./auth-rate-limit";
 
 const rule: Rule = { window: 10, max: 2 };
@@ -84,5 +87,76 @@ describe("keys", () => {
     expect(
       (await checksFor("second-factor", "me@example.com", null))[0].key,
     ).not.toBe((await checksFor("password", "me@example.com", null))[0].key);
+  });
+});
+
+describe("retryOnConflict", () => {
+  const conflict = new Error(
+    'Documents read from or written to the "rateLimit" table changed while this mutation was being run',
+  );
+
+  it("retries write conflicts with a backoff, then succeeds", async () => {
+    let calls = 0;
+    const sleep = vi.fn(async (_ms: number) => {});
+    const result = await retryOnConflict(
+      async () => {
+        calls++;
+        if (calls < 3) throw conflict;
+        return "ok";
+      },
+      { delaysMs: [10, 20, 40], sleep },
+    );
+    expect(result).toBe("ok");
+    expect(calls).toBe(3);
+    expect(sleep.mock.calls.map((c) => c[0])).toEqual([10, 20]);
+  });
+
+  it("gives up after the last delay, and never retries other errors", async () => {
+    const sleep = vi.fn(async (_ms: number) => {});
+    await expect(
+      retryOnConflict(
+        async () => {
+          throw conflict;
+        },
+        { delaysMs: [1, 2], sleep },
+      ),
+    ).rejects.toBe(conflict);
+    expect(sleep).toHaveBeenCalledTimes(2);
+    let calls = 0;
+    await expect(
+      retryOnConflict(
+        async () => {
+          calls++;
+          throw new Error("boom");
+        },
+        { delaysMs: [1, 2], sleep },
+      ),
+    ).rejects.toThrow("boom");
+    expect(calls).toBe(1);
+    expect(isWriteConflict(conflict)).toBe(true);
+    expect(isWriteConflict(new Error("boom"))).toBe(false);
+  });
+});
+
+describe("betterAuthLog", () => {
+  it("replaces Better Auth's shared-bucket warning with an accurate one", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    betterAuthLog(
+      "warn",
+      "Rate limiting could not determine a client IP and is falling back to a single shared per-path bucket. Ensure …",
+    );
+    expect(warn).toHaveBeenCalledTimes(1);
+    const line = String(warn.mock.calls[0][0]);
+    expect(line).not.toMatch(/shared per-path bucket/);
+    expect(line).toMatch(/GIGFIN_CLIENT_IP_HEADER/);
+    expect(line).toMatch(/per-account/);
+    warn.mockRestore();
+  });
+
+  it("passes other messages through at their level", () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    betterAuthLog("error", "something broke", 42);
+    expect(error).toHaveBeenCalledWith("[Better Auth]: something broke", 42);
+    error.mockRestore();
   });
 });

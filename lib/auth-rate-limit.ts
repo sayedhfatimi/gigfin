@@ -26,6 +26,8 @@ export const ACCOUNT_RULE: Rule = { window: 60, max: 5 };
 export const ACCOUNT_IP_RULE: Rule = { window: 60, max: 5 };
 export const ACCOUNT_BACKSTOP_RULE: Rule = { window: 15 * 60, max: 30 };
 export const IP_FAILURE_RULE: Rule = { window: 60, max: 20 };
+/** Every sign-up attempt (not only failures) per trusted IP. */
+export const SIGN_UP_IP_RULE: Rule = { window: 60 * 60, max: 5 };
 
 /** Longest window in use: counters older than twice this are dead. */
 export const LONGEST_WINDOW_S = Math.max(
@@ -33,6 +35,7 @@ export const LONGEST_WINDOW_S = Math.max(
   ACCOUNT_IP_RULE.window,
   ACCOUNT_BACKSTOP_RULE.window,
   IP_FAILURE_RULE.window,
+  SIGN_UP_IP_RULE.window,
   10,
 );
 
@@ -42,13 +45,19 @@ export const PRUNE_MARKER_KEY = "gigfin|prune-pending";
 type Credential = {
   /** How the request names its account. */
   by: "email" | "user";
-  /** Endpoints with the same scope share one failure budget. */
+  /**
+   * Failure budgets are per (scope, account key). Sign-in is keyed by the
+   * email and the session endpoints by the user id, so those two never share
+   * a budget; endpoints with the same scope and the same kind of key do (all
+   * the signed-in password checks, or the two-factor code checks).
+   */
   scope: "password" | "second-factor" | "sign-up" | "change-email";
 };
 
 /**
  * Better Auth 1.6 endpoints that check a password or a second-factor code (or
- * create an account), and how each names its account.
+ * create an account), and how each names its account. Sign-up is special: see
+ * SIGN_UP_PATH.
  */
 export const CREDENTIAL_PATHS: Record<string, Credential> = {
   "/sign-in/email": { by: "email", scope: "password" },
@@ -65,6 +74,14 @@ export const CREDENTIAL_PATHS: Record<string, Credential> = {
   "/two-factor/verify-backup-code": { by: "user", scope: "second-factor" },
   "/two-factor/verify-otp": { by: "user", scope: "second-factor" },
 };
+
+/**
+ * Sign-ups count every attempt, successful or not, per trusted IP
+ * (SIGN_UP_IP_RULE) and are never refunded. Without a trusted IP there is no
+ * sign-up limit (clients can't be told apart); the operator's sign-up lock
+ * (GIGFIN_DISABLE_SIGNUP) is the control there.
+ */
+export const SIGN_UP_PATH = "/sign-up/email";
 
 /** Stored counter: `lastRequest` is the start of the current window (ms). */
 export type Counter = { count: number; lastRequest: number };
@@ -171,4 +188,65 @@ export async function checksFor(
     { key: `account-all|${id}`, rule: ACCOUNT_BACKSTOP_RULE },
     { key: `ip|${ip}`, rule: IP_FAILURE_RULE },
   ];
+}
+
+/** The counter one sign-up attempt from a trusted IP uses. */
+export function signUpChecks(ip: string): Check[] {
+  return [{ key: `sign-up-ip|${ip}`, rule: SIGN_UP_IP_RULE }];
+}
+
+/** Convex's error when a mutation keeps conflicting with concurrent writes. */
+export function isWriteConflict(error: unknown): boolean {
+  return (
+    error instanceof Error &&
+    /OptimisticConcurrencyControl|changed while this mutation was being run/i.test(
+      error.message,
+    )
+  );
+}
+
+/**
+ * Runs `fn`, retrying it after each delay in `delaysMs` while it fails with a
+ * write conflict. Other errors, and the last conflict, are rethrown.
+ */
+export async function retryOnConflict<T>(
+  fn: () => Promise<T>,
+  {
+    delaysMs = [50, 150, 400],
+    sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms)),
+  }: { delaysMs?: number[]; sleep?: (ms: number) => Promise<void> } = {},
+): Promise<T> {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await fn();
+    } catch (error) {
+      if (!isWriteConflict(error) || attempt >= delaysMs.length) throw error;
+      await sleep(delaysMs[attempt]);
+    }
+  }
+}
+
+const NO_CLIENT_IP_WARNING = /could not determine a client IP/i;
+
+/**
+ * Better Auth's log handler. Its one-time "falling back to a single shared
+ * per-path bucket" warning isn't true here (requests without a trusted IP get
+ * no IP limit at all), so it is replaced by an accurate line; everything else
+ * is printed as Better Auth would.
+ */
+export function betterAuthLog(
+  level: "debug" | "info" | "warn" | "error",
+  message: string,
+  ...args: unknown[]
+): void {
+  if (NO_CLIENT_IP_WARNING.test(message)) {
+    console.warn(
+      "[gigfin] Auth request without a trusted client IP (GIGFIN_CLIENT_IP_HEADER unset, or the request didn't come through the app): only per-account sign-in limits apply to it.",
+    );
+    return;
+  }
+  const line = `[Better Auth]: ${message}`;
+  if (level === "error") console.error(line, ...args);
+  else if (level === "warn") console.warn(line, ...args);
+  else console.log(line, ...args);
 }

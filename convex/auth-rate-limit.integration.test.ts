@@ -18,6 +18,7 @@ import {
   ACCOUNT_RULE,
   IP_FAILURE_RULE,
   PRUNE_MARKER_KEY,
+  SIGN_UP_IP_RULE,
 } from "../lib/auth-rate-limit";
 import betterAuthSchema from "../node_modules/@convex-dev/better-auth/dist/component/schema.js";
 import { components } from "./_generated/api";
@@ -267,6 +268,69 @@ describe("with a trusted client IP", () => {
   }, 60_000);
 });
 
+describe("trusted IP normalisation and sign-ups", () => {
+  it("groups IPv6 addresses by /64 and maps IPv4-mapped addresses to IPv4", async () => {
+    const t = setup();
+    await signUp(t);
+    // One host rotating through its /64.
+    const v6 = await statuses(ACCOUNT_IP_RULE.max + 1, async (i) =>
+      badSignIn(
+        t,
+        await signedHeaders(`2001:db8:1:2::${(i + 1).toString(16)}`),
+      ),
+    );
+    expect(v6).toEqual([...fails(ACCOUNT_IP_RULE.max), 429]);
+    // ::ffff:a.b.c.d is the same client as a.b.c.d.
+    const t2 = setup();
+    await signUp(t2);
+    const mapped = await statuses(ACCOUNT_IP_RULE.max + 1, async (i) =>
+      badSignIn(
+        t2,
+        await signedHeaders(i % 2 ? "::ffff:203.0.113.7" : "203.0.113.7"),
+      ),
+    );
+    expect(mapped).toEqual([...fails(ACCOUNT_IP_RULE.max), 429]);
+  });
+
+  it("limits every sign-up per trusted IP, successful or not", async () => {
+    const t = setup();
+    const ip = await signedHeaders("198.51.100.150");
+    const results = await statuses(SIGN_UP_IP_RULE.max + 1, (i) =>
+      post(
+        t,
+        "/sign-up/email",
+        { email: `new-${i}@example.com`, password: PASSWORD, name: "N" },
+        ip,
+      ),
+    );
+    expect(results).toEqual([...Array(SIGN_UP_IP_RULE.max).fill(200), 429]);
+    // Another client can still sign up.
+    const other = await signedHeaders("203.0.113.150");
+    expect(
+      (
+        await post(
+          t,
+          "/sign-up/email",
+          { email: "other-new@example.com", password: PASSWORD, name: "N" },
+          other,
+        )
+      ).status,
+    ).toBe(200);
+  });
+
+  it("adds no sign-up limit without a trusted IP", async () => {
+    const t = setup();
+    const results = await statuses(SIGN_UP_IP_RULE.max + 3, (i) =>
+      post(t, "/sign-up/email", {
+        email: `open-${i}@example.com`,
+        password: PASSWORD,
+        name: "N",
+      }),
+    );
+    expect(results.every((s) => s === 200)).toBe(true);
+  });
+});
+
 describe("housekeeping", () => {
   it("never throttles session reads and token/key fetches", async () => {
     const t = setup();
@@ -308,7 +372,7 @@ describe("housekeeping", () => {
     expect((await keys()).length).toBeGreaterThan(4);
     // Long after every window has closed, the job removes the counters and
     // its own marker.
-    vi.advanceTimersByTime(2 * 60 * 60 * 1000);
+    vi.advanceTimersByTime(3 * 60 * 60 * 1000);
     await t.finishAllScheduledFunctions(vi.runAllTimers);
     expect(await keys()).toEqual([]);
     expect(PRUNE_MARKER_KEY).toMatch(/prune/);

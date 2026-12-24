@@ -4,6 +4,7 @@ import type { BetterAuthPlugin } from "better-auth";
 import {
   APIError,
   createAuthMiddleware,
+  getIp,
   getSessionFromCtx,
 } from "better-auth/api";
 import { betterAuth } from "better-auth/minimal";
@@ -15,16 +16,21 @@ import {
   trustedClientIpHeaders,
 } from "../lib/auth-client-ip";
 import {
+  betterAuthLog,
   type Check,
   type Counter,
   CREDENTIAL_PATHS,
   checksFor,
   decide,
   emailAccount,
+  isWriteConflict,
   LONGEST_WINDOW_S,
   PRUNE_MARKER_KEY,
   type Rule,
   refund,
+  retryOnConflict,
+  SIGN_UP_PATH,
+  signUpChecks,
 } from "../lib/auth-rate-limit";
 import { components } from "./_generated/api";
 import type { DataModel } from "./_generated/dataModel";
@@ -242,13 +248,6 @@ type Limiter = {
   refund: (taken: Taken) => Promise<null>;
 };
 
-// Convex's error when a mutation keeps conflicting with concurrent writes.
-const isWriteConflict = (error: unknown) =>
-  error instanceof Error &&
-  /OptimisticConcurrencyControl|changed while this mutation was being run/i.test(
-    error.message,
-  );
-
 const tooManyRequests = (retryAfter: number | null) =>
   new APIError(
     "TOO_MANY_REQUESTS",
@@ -297,10 +296,25 @@ const credentialRateLimit = (limiter: Limiter | null): BetterAuthPlugin => {
           matcher: (ctx) => limiter !== null && isCredentialPath(ctx.path),
           handler: createAuthMiddleware(async (ctx) => {
             if (!limiter || !ctx.request || !isCredentialPath(ctx.path)) return;
+            // The verified client IP, normalised as Better Auth does for
+            // its own limiter: IPv6 grouped by /64, IPv4-mapped IPv6 as IPv4.
+            const raw = ctx.headers?.get(TRUSTED_CLIENT_IP_HEADER);
+            const ip = raw
+              ? getIp(
+                  new Headers({ [TRUSTED_CLIENT_IP_HEADER]: raw }),
+                  ctx.context.options,
+                )
+              : null;
+            if (ctx.path === SIGN_UP_PATH) {
+              // Every attempt counts, per trusted IP, and is never refunded.
+              if (!ip) return;
+              const result = await limiter.consume(signUpChecks(ip));
+              if (!result.allowed) throw tooManyRequests(result.retryAfter);
+              return;
+            }
             const { by, scope } = CREDENTIAL_PATHS[ctx.path];
             const account = await accountOf(ctx, by);
             if (!account) return;
-            const ip = ctx.headers?.get(TRUSTED_CLIENT_IP_HEADER) ?? null;
             const result = await limiter.consume(
               await checksFor(scope, account, ip),
             );
@@ -362,9 +376,12 @@ export const createAuth = (ctx: GenericCtx<DataModel>) => {
           },
           refund: async (taken) => {
             try {
-              await ctx.runMutation(refundRateLimitsRef, { taken });
+              // A lost refund would count a success as a failure, so retry
+              // write conflicts a few times before giving up.
+              await retryOnConflict(() =>
+                ctx.runMutation(refundRateLimitsRef, { taken }),
+              );
             } catch (error) {
-              // A lost refund only counts one success as a failure.
               console.warn("[gigfin] rate-limit refund failed", error);
             }
             return null;
@@ -374,6 +391,7 @@ export const createAuth = (ctx: GenericCtx<DataModel>) => {
 
   return betterAuth({
     baseURL: siteUrl,
+    logger: { log: betterAuthLog },
     database: authComponent.adapter(ctx),
     // Air-gap friendly: email/password works with no email provider. There is
     // no email verification or password reset yet: nothing here sends email,
