@@ -144,26 +144,60 @@ fixed in `docker-compose.yml` and normally untouched — see the comments there.
 
 Endpoints that check a password or a two-factor code (sign-in, password change and
 verification, the two-factor settings that ask for your password, two-factor codes at
-sign-in) and sign-up are rate-limited. Only **failed** attempts count: a successful
-sign-in never does. Requests that name no account (no or malformed email, no session)
-count nothing and are rejected as usual. A request over a limit gets "Too many
-requests".
+sign-in) are rate-limited by **failed** attempts: a successful sign-in never counts.
+Requests that name no account (no or malformed email, no session) count nothing and
+are rejected as usual. A request over a limit gets "Too many requests".
 
 - **With a trusted client IP** (see below): at most 5 failures per minute for one
-  account from one IP, so someone guessing from elsewhere can't block the real user's
-  IP; a backstop of 30 failures per 15 minutes for one account across all IPs,
-  against guesses spread over many addresses (only an attacker who burns that
-  backstop can throttle the account everywhere); and at most 20 failures per minute
-  from one IP across accounts.
+  account from one IP (IPv6 addresses are grouped by /64); a backstop of 30 failures
+  per 15 minutes for one account across all IPs, against guesses spread over many
+  addresses; and at most 20 failures per minute from one IP across accounts.
 - **Without one:** clients can't be told apart, so there is no shared limit at all,
-  only 5 failures per minute per account. Someone who knows an email address can
-  therefore keep that one account throttled by guessing at it; no other account is
-  affected. Setting `GIGFIN_CLIENT_IP_HEADER` shrinks this to the backstop above.
+  only 5 failures per minute per account.
+- **Sign-up:** every attempt counts, successful or not: 5 per hour per trusted IP.
+  Without a trusted IP sign-up isn't limited; lock it with `GIGFIN_DISABLE_SIGNUP`
+  if you don't want open registration.
 
 All the limits for one attempt are checked and counted together, atomically, and a
 refusal by one never uses up another's budget, so bursts of parallel requests can't
 slip past them. Other auth endpoints are limited per trusted IP only (100 requests per
 10 seconds); without a trusted IP they aren't limited, and session checks never are.
+
+What these limits cost (accepted trade-offs):
+
+- **A known email can be throttled.** Without a trusted IP, anyone who knows an
+  account's email can keep it throttled by guessing wrong 5 times a minute; no other
+  account is affected. With one, they can still block that account from every IP for
+  up to 15 minutes at a time by spending the 30-failure backstop: about 10 of every 15
+  minutes from a single IPv4 address, and continuously from several.
+- **Shared addresses share the per-IP cap.** The 20-failures-per-minute cap can
+  briefly (up to 60 seconds) block sign-in for everyone behind one address: carrier
+  NAT, an office, a VPN exit.
+- **Nothing here bounds request volume.** The limits count credential failures, not
+  requests, so a public install should also rate-limit `/api/auth/*` at its reverse
+  proxy. With Traefik (Coolify), for example, add a RateLimit middleware (it groups
+  by client address) to the router that serves the app:
+
+  ```yaml
+  labels:
+    - traefik.http.middlewares.gigfin-auth-rl.ratelimit.average=30
+    - traefik.http.middlewares.gigfin-auth-rl.ratelimit.period=1m
+    - traefik.http.middlewares.gigfin-auth-rl.ratelimit.burst=10
+    # then list gigfin-auth-rl in the middlewares of a router matching
+    # PathPrefix(`/api/auth/`) for the gigfin service
+  ```
+
+  nginx: `limit_req_zone $binary_remote_addr zone=gigfin_auth:10m rate=30r/m;` and
+  `limit_req zone=gigfin_auth burst=10;` in a `location /api/auth/` block.
+- **Port 3210 must not be public, and `/http/` must not be routed to it.** The
+  backend serves the same auth endpoints under `/http/api/auth/*` on its cloud port,
+  where requests skip the app's signed client IP (and any proxy limit on
+  `/api/auth/*`). Path B binds 3210 to `127.0.0.1` so it's reachable only through the
+  proxy domain; also have the proxy refuse `/http/` on that domain (the browser never
+  needs it: the app reaches the HTTP actions in-network on 3211). nginx:
+  `location /http/ { return 404; }`; Traefik: a higher-priority router for
+  ``Host(`convex.example`) && PathPrefix(`/http/`)`` with an `ipallowlist`
+  middleware allowing only `127.0.0.1/32`.
 
 GigFin only trusts a client IP it can vouch for: the app reads it from the one header
 named in `GIGFIN_CLIENT_IP_HEADER` (the last address in it, i.e. the one your proxy
@@ -182,9 +216,8 @@ variable is unset.
   header itself and pick its own address. The per-account backstop holds either way.
 - **No proxy, or not set:** only the per-account limit applies.
 
-The backend's HTTP actions are also reachable directly (under `/http/` on the
-Convex URL); requests there carry no signed IP, so only the per-account limit
-applies to them.
+Requests that reach the backend's HTTP actions directly (under `/http/` on the Convex
+URL) carry no signed IP, so only the per-account limit applies to them.
 
 The address shown for each session in **Settings → Active sessions** is the verified
 client IP when `GIGFIN_CLIENT_IP_HEADER` is configured; otherwise it is the forwarded
