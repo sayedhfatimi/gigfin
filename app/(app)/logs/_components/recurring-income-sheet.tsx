@@ -22,12 +22,8 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { api } from "@/convex/_generated/api";
 import { RECURRING_CADENCES } from "@/convex/lib/constants";
 import { userMessage } from "@/lib/errors";
-import {
-  formatDate,
-  formatMoney,
-  parseMoneyToMinor,
-  todayISO,
-} from "@/lib/format";
+import { parseNonNegativeAmount } from "@/lib/expense-input";
+import { formatDate, formatMoney, todayISO } from "@/lib/format";
 
 const CADENCE_LABELS: Record<(typeof RECURRING_CADENCES)[number], string> = {
   weekly: "Weekly",
@@ -146,11 +142,12 @@ function RecurringIncomeForm() {
 
   async function onSubmit(e: FormEvent) {
     e.preventDefault();
-    const amountMinor = parseMoneyToMinor(amount);
-    if (amountMinor === null) {
-      toast.error("Enter an amount.");
+    const parsed = parseNonNegativeAmount(amount);
+    if (!parsed.ok) {
+      toast.error(parsed.message);
       return;
     }
+    const amountMinor = parsed.minor;
     if (!platform.trim()) {
       toast.error("Enter a platform.");
       return;

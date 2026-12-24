@@ -9,7 +9,11 @@ import { Input } from "@/components/ui/input";
 import { api } from "@/convex/_generated/api";
 import type { Doc, Id } from "@/convex/_generated/dataModel";
 import { EXPENSE_TYPES } from "@/convex/lib/constants";
-import { parseMoneyToMinor, titleCase, todayISO } from "@/lib/format";
+import {
+  parseNonNegativeAmount,
+  resolveExpenseVendor,
+} from "@/lib/expense-input";
+import { titleCase, todayISO } from "@/lib/format";
 import { EntryForm, Field } from "../form-primitives";
 import { useVehicleField } from "./hooks";
 
@@ -53,36 +57,32 @@ export function ExpenseForm({
   const [notes, setNotes] = useState(initial?.notes ?? "");
 
   const isFuel = expenseType === "fuel_charging";
-  const selectedVendor = vendors?.find((v) => v._id === vendorId);
 
   return (
     <EntryForm
       submitLabel={initial ? "Save changes" : "Add expense"}
       onSubmit={async () => {
-        const amountMinor = parseMoneyToMinor(amount);
-        if (amountMinor === null) {
-          toast.error("Enter an amount.");
+        const parsedAmount = parseNonNegativeAmount(amount);
+        if (!parsedAmount.ok) {
+          toast.error(parsedAmount.message);
           return false;
         }
-        const useVendor = isFuel && selectedVendor !== undefined;
         const fields = {
           expenseType,
-          amountMinor,
+          amountMinor: parsedAmount.minor,
           date,
           vehicleId:
             vehicleId !== "none" ? (vehicleId as Id<"vehicles">) : undefined,
-          // Tag the chosen vendor (display + snapshot below); otherwise carry
-          // through any existing reference so editing never silently clears it.
-          vendorId: useVendor ? selectedVendor._id : initial?.vendorId,
           notes: notes.trim() || undefined,
-          // Snapshot the unit rate from the chosen vendor; otherwise carry
-          // through any existing value so editing never silently clears it.
-          unitRateMinor: useVendor
-            ? selectedVendor.unitRateMinor
-            : initial?.unitRateMinor,
-          unitRateUnit: useVendor
-            ? selectedVendor.unitRateUnit
-            : initial?.unitRateUnit,
+          // An explicit "No vendor" or a non-fuel category clears the vendor
+          // and its rate snapshot; a vendor that isn't loaded or was deleted
+          // is kept as it was (R3-10).
+          ...resolveExpenseVendor({
+            isFuel,
+            choice: vendorId,
+            vendors,
+            initial,
+          }),
         };
         if (initial) await update({ id: initial._id, ...fields });
         else await add(fields);
