@@ -31,6 +31,25 @@ describe("twoFactorAction (R4-02)", () => {
     ).toBe("error");
   });
 
+  it("keeps the action when a refetch fails but the session data is still there", () => {
+    // Better Auth keeps `data` when a background refetch errors (e.g. on focus
+    // after a laptop wakes): the user's 2FA state is still known.
+    expect(
+      twoFactorAction({
+        isPending: false,
+        error: new Error("network"),
+        data: { user: { twoFactorEnabled: true } },
+      }),
+    ).toBe("disable");
+    expect(
+      twoFactorAction({
+        isPending: false,
+        error: new Error("network"),
+        data: { user: { twoFactorEnabled: false } },
+      }),
+    ).toBe("enable");
+  });
+
   it("offers Disable when 2FA is on and Enable when it is off", () => {
     expect(
       twoFactorAction({
