@@ -8,6 +8,7 @@ import { Input } from "@/components/ui/input";
 import { api } from "@/convex/_generated/api";
 import type { Id } from "@/convex/_generated/dataModel";
 import { localDateISO } from "@/lib/format";
+import { parseOdometerReading } from "@/lib/odometer-input";
 import { EntryForm, Field } from "../form-primitives";
 import { useVehicleField } from "./hooks";
 
@@ -21,9 +22,9 @@ export function StartReadingForm({ onDone }: { onDone: () => void }) {
     <EntryForm
       submitLabel="Start reading"
       onSubmit={async () => {
-        const value = Number.parseFloat(reading);
-        if (!Number.isFinite(value)) {
-          toast.error("Enter the start reading.");
+        const value = parseOdometerReading(reading);
+        if (value === null) {
+          toast.error("Enter the start reading as a number, e.g. 45,231.");
           return false;
         }
         await start({
