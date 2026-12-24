@@ -136,6 +136,10 @@ export default defineSchema({
     amountMinor: v.number(),
     cadence: recurringCadenceValidator,
     nextDueDate: v.string(),
+    // Day of month the schedule was created on, so month-end schedules return
+    // to the 31st after a short month (R1-04). Absent on rows created before
+    // anchors existed; those clamp from the previous due date as before.
+    anchorDay: v.optional(v.number()),
     vehicleId: v.optional(v.id("vehicles")),
     notes: v.optional(v.string()),
     active: v.boolean(),
@@ -151,6 +155,7 @@ export default defineSchema({
     amountMinor: v.number(),
     cadence: recurringCadenceValidator,
     nextDueDate: v.string(),
+    anchorDay: v.optional(v.number()), // see recurringExpenses.anchorDay
     notes: v.optional(v.string()),
     active: v.boolean(),
     createdAt: v.number(),
