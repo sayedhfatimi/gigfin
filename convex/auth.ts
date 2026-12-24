@@ -44,10 +44,10 @@ export const createAuth = (ctx: GenericCtx<DataModel>) =>
   betterAuth({
     baseURL: siteUrl,
     database: authComponent.adapter(ctx),
-    // Air-gap friendly: email/password works with no email provider.
-    // Verification + password-reset-by-email are layered on only when Resend
-    // is configured (see lib/features.ts). Account recovery without email is
-    // covered by the two-factor plugin's backup codes (issued at enrolment).
+    // Air-gap friendly: email/password works with no email provider. There is
+    // no email verification or password reset yet: nothing here sends email,
+    // even when RESEND_API_KEY is set. Two-factor backup codes only stand in for
+    // the authenticator app at sign-in; they don't recover a forgotten password.
     emailAndPassword: {
       enabled: true,
       disableSignUp,

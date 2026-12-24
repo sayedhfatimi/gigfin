@@ -20,7 +20,7 @@ a private network with no internet access.
 - **Live logs** — income, expenses, mileage and shifts, with one-tap start/stop
   for live shifts and trips, plus search, filters and inline edit. Updates appear
   instantly across devices (no refresh).
-- **Customisable dashboard** — 21 drag-and-drop widgets (income/expense trends,
+- **Customisable dashboard** — 22 drag-and-drop widgets (income/expense trends,
   platform & category breakdowns, effective £/hour, per-mile metrics, run-rate,
   cadence heatmap…) under a global timeframe filter; layout saved per user.
 - **Recurring income & expenses** — scheduled by the backend (no external cron);
@@ -34,7 +34,8 @@ a private network with no internet access.
 - **CSV import/export** for income, expenses, mileage and shifts, plus
   one-click in-app migration from GigFin v1.
 - **Auth** — email/password + TOTP two-factor (with backup codes) + session
-  management (Better Auth).
+  management, with sign-in attempts rate-limited (Better Auth). There is no
+  email-based password reset yet; see [Operator tasks](#operator-tasks).
 - **PWA**, light/dark themes, mobile-friendly.
 
 ## Using GigFin
@@ -83,19 +84,35 @@ first boot — there is **no second "generate key / redeploy" step**.
    into Coolify's **Environment** UI, plus:
    - `CONVEX_PUBLIC_URL=https://convex.gigfin.me`
    - `SITE_URL=https://gigfin.me`
+   - `GIGFIN_CLIENT_IP_HEADER=x-real-ip` (Coolify's proxy, Traefik, sets it to
+     the client's address; see [Sign-in rate limiting](#sign-in-rate-limiting))
 3. Assign one domain per service (Coolify allows one each — that's all you need):
    - `gigfin.me` → **gigfin** service, port `3000`
    - `convex.gigfin.me` → **convex** service, port `3210`
    - *(optional)* `convex-dash.gigfin.me` → **convex-dashboard** service, port `6791`
 
    Only the Convex **cloud** port (3210) is ever browser-facing; the site port (3211)
-   stays internal, so a single domain per service is sufficient.
+   stays internal, so a single domain per service is sufficient. Coolify's proxy
+   reaches each service over the compose network, so the loopback-only host ports
+   below don't get in its way.
 4. Deploy — Coolify **pulls** the prebuilt image from GHCR.
 
 > **Dashboard access:** the Convex dashboard requires your deployment URL +
 > `CONVEX_SELF_HOSTED_ADMIN_KEY` to log in, so it is not open to the public. Exposing
 > it on a domain is optional — you can also leave it unmapped and reach it over an SSH
-> tunnel. Either way, keep the admin key secret.
+> tunnel (`ssh -L 6791:127.0.0.1:6791 <host>`). Either way, keep the admin key secret.
+
+### Ports
+
+| Port | Service | Published on |
+| --- | --- | --- |
+| 3000 | GigFin app | all interfaces |
+| 3210 | Convex cloud API (the browser talks to it) | all interfaces |
+| 3211 | Convex HTTP actions (auth; the app reaches it in-network) | `127.0.0.1` only |
+| 6791 | Convex admin dashboard | `127.0.0.1` only |
+
+3211 is published on loopback only so that [local development](#local-development)
+can reach it; nothing outside the host needs it.
 
 ### Environment variables
 
@@ -106,19 +123,51 @@ first boot — there is **no second "generate key / redeploy" step**.
 | `CONVEX_SELF_HOSTED_ADMIN_KEY` | ✓ | Lets the app deploy Convex functions (from `scripts/setup.sh`) |
 | `CONVEX_PUBLIC_URL` | ✓ | Where the **browser** reaches the Convex backend (3210). Local default works. |
 | `SITE_URL` | ✓ | Public URL of the app. Local default works. |
-| `RESEND_API_KEY` | — | Enables email (password reset/verification). Omit to disable. |
-| `GIGFIN_DISABLE_SIGNUP` | — | Set to `true` to lock registration to existing users (enforced at the auth layer — the sign-up endpoint is closed, not just hidden) |
+| `RESEND_API_KEY` | — | Reserved for email features that aren't built yet: setting it changes nothing today. GigFin sends no email, so no instance has password reset or verification by email. |
+| `GIGFIN_DISABLE_SIGNUP` | — | `true` locks registration to existing users (enforced at the auth layer — the sign-up endpoint is closed, not just hidden). `false` or unset reopens it; the app pushes the value to the backend on every start, and won't start if that fails. |
+| `GIGFIN_CLIENT_IP_HEADER` | — | The header your reverse proxy sets to the client's IP (e.g. `x-real-ip`), so sign-in is rate-limited per client. See [Sign-in rate limiting](#sign-in-rate-limiting). |
 | `ANALYTICS_SCRIPT_URL` / `ANALYTICS_SITE_ID` | — | Privacy-friendly analytics. Omit to disable. |
 | `POSTGRES_URL` | — | External Postgres for the backend instead of the bundled SQLite volume |
 
-Advanced/internal overrides (the `backend:*` URLs, instance name, host ports) are
+Advanced/internal overrides (the `convex:*` URLs, instance name, host ports) are
 fixed in `docker-compose.yml` and normally untouched — see the comments there.
+`docker compose` refuses to start until the three required secrets are set.
+
+### Sign-in rate limiting
+
+Sign-in, sign-up, password changes and two-factor codes are limited to 3 attempts per
+10 seconds per client (other auth endpoints: 100 per 10 seconds); further attempts get
+"Too many requests". GigFin only trusts a client IP it can vouch for: the app reads it
+from the one header named in `GIGFIN_CLIENT_IP_HEADER` (the last address in it, i.e.
+the one your proxy added) and signs it for the backend, which ignores
+`X-Forwarded-For` and any unsigned value.
+
+- **Behind a reverse proxy** (Coolify, Traefik, nginx, Caddy): set
+  `GIGFIN_CLIENT_IP_HEADER` to a header the proxy sets or appends to with the client's
+  address: `x-real-ip` for Traefik/Coolify (nginx: `proxy_set_header X-Real-IP
+  $remote_addr;`), or `x-forwarded-for` when the proxy appends to it. Behind
+  Cloudflare, use `cf-connecting-ip`. Only name a header your proxy always
+  overwrites or appends to, and make sure clients can reach the app only through
+  the proxy (compose publishes port 3000 on every interface: firewall it, or bind
+  it to `127.0.0.1` with an override); otherwise a client could send the header
+  itself and pick its own address.
+- **No proxy, or not set:** there is no trustworthy client address, so all clients
+  share one limit per endpoint. Brute force is still throttled, but one noisy client
+  can briefly slow everyone's sign-in.
+
+The backend's HTTP actions are also reachable directly (under `/http/` on the
+Convex URL); requests there carry no signed IP and share that one limit.
 
 ### Updating
 
 ```bash
 docker compose pull && docker compose up -d   # or redeploy in Coolify
 ```
+
+This updates the GigFin image. The Convex backend and dashboard images are pinned to
+a tested release in `docker-compose.yml` and change only when a GigFin release moves
+the pin: back up the data volume before such an update, since a backend upgrade
+can't be undone.
 
 ### Build from source (optional)
 
@@ -143,6 +192,15 @@ your income, expenses, mileage, vehicles and charging vendors are imported into
 your account. Money is converted to integer minor units automatically.
 
 Operators who prefer the command line can use `scripts/migrate-sqlite.ts` instead.
+It reads the v1 file and imports it with
+`bunx convex run migrate:importForUser`, authorised by the backend admin key alone
+(no extra secret). Create the account first, find its id (see
+[Operator tasks](#operator-tasks)), then, with `CONVEX_SELF_HOSTED_URL` and
+`CONVEX_SELF_HOSTED_ADMIN_KEY` set (e.g. in `.env.local`):
+
+```bash
+SQLITE_PATH=~/db.sqlite MIGRATION_USER_ID=<user _id> bun scripts/migrate-sqlite.ts
+```
 
 What does **not** carry over: accounts / passwords, two-factor, sessions, and
 app preferences (currency / units / tax jurisdiction) — set those up fresh in v2.
@@ -156,6 +214,43 @@ locally in the backend volume. Note: self-service password reset requires email
 (`RESEND_API_KEY`); without it there is no self-service reset yet, so on an
 email-less instance an operator must help recover a locked-out account.
 
+## Operator tasks
+
+These run Convex CLI commands with the admin key. The app container already holds it,
+so on a compose deployment open a shell there first (`CI=1` keeps the Convex CLI
+from contacting its crash reporter):
+
+```bash
+docker compose exec -e CI=1 gigfin sh
+```
+
+**Find a user's id** (by email):
+
+```bash
+bunx convex run --component betterAuth adapter:findOne \
+  '{"model":"user","where":[{"field":"email","value":"user@example.com"}]}'
+# → the "_id" field
+```
+
+**A user forgot their password.** There is no self-service password reset on any
+GigFin instance yet (nothing sends email, whether or not `RESEND_API_KEY` is set),
+and two-factor backup codes don't help: they only replace the authenticator code
+at sign-in. Set a temporary password for them instead and ask them to change it in
+**Settings → Security** once signed in:
+
+```bash
+# 1. Hash the temporary password
+bun -e 'import { hashPassword } from "better-auth/crypto"; console.log(await hashPassword(process.argv[1]))' 'a-temporary-password'
+# 2. Store it (paste the user's _id and the hash)
+bunx convex run --component betterAuth adapter:updateOne \
+  '{"input":{"model":"account","where":[{"field":"userId","value":"<_id>"},{"field":"providerId","value":"credential"}],"update":{"password":"<hash>"}}}'
+```
+
+**Let someone in while sign-up is locked.** There is no operator "create user"
+command: set `GIGFIN_DISABLE_SIGNUP=false` (or remove it) and restart the app, let
+them sign up, then set it back to `true` and restart again. Anyone who reaches the
+sign-up page in that window can register, so keep it short.
+
 ## Backup & restore
 
 All data lives in the `gigfin-convex-data` Docker volume (SQLite + file storage). Back
@@ -167,13 +262,27 @@ the stack is stopped. See the
 
 ```bash
 bun install
-docker compose up -d convex             # the Convex backend
-# .env.local sets NEXT_PUBLIC_CONVEX_URL / CONVEX_PUBLIC_URL (= 127.0.0.1:3210),
-# the admin key, and BETTER_AUTH_SECRET. Generate an admin key with:
-#   docker compose exec convex ./generate_admin_key.sh
+sh scripts/setup.sh                      # .env with the three secrets (compose needs them)
+docker compose up -d convex              # the Convex backend (3210, and 3211 on loopback)
+
+# .env.local for the Convex CLI and `next dev`, reusing the secrets from .env
+{
+  grep -E '^(BETTER_AUTH_SECRET|CONVEX_SELF_HOSTED_ADMIN_KEY)=' .env
+  echo CONVEX_SELF_HOSTED_URL=http://127.0.0.1:3210
+  echo NEXT_PUBLIC_CONVEX_URL=http://127.0.0.1:3210
+  echo NEXT_PUBLIC_CONVEX_SITE_URL=http://127.0.0.1:3211
+  echo SITE_URL=http://localhost:3000
+} > .env.local
+
+# Better Auth runs in the backend, so it needs its own copy of these two
+bunx convex env set BETTER_AUTH_SECRET "$(sed -n 's/^BETTER_AUTH_SECRET=//p' .env)"
+bunx convex env set SITE_URL http://localhost:3000
+
 bunx convex dev                          # terminal 1 — sync functions
 bun run dev                              # terminal 2 — http://localhost:3000
 ```
+
+Set `CI=1` in your shell if you don't want the Convex CLI's crash reporting.
 
 Quality checks: `bun run lint`, `bunx tsc --noEmit`, `bun run test`, `bun run build`.
 
