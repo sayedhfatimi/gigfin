@@ -392,9 +392,10 @@ fresh in v2. (You must be signed in to v2 before migrating.)
 
 ## 11. Settings
 
-- **Preferences** — currency; unit system; fuel volume unit; odometer unit
-  (km/mi); tax jurisdiction (UK/US). Click **Save changes** to apply.
-- **Security** — change your password; turn two-factor on/off. See below.
+- **Preferences** — currency; odometer unit (km/mi); tax jurisdiction (UK/US).
+  Click **Save changes** to apply.
+- **Security** — change your password; turn two-factor on/off; regenerate your
+  backup codes (**Backup codes**, password required). See below.
 - **Active sessions** — every device signed in, with a **Revoke** button each and
   **Sign out others** (both ask to confirm).
 - **Vehicles**, **Charging vendors** — see [section 6](#6-vehicles--charging-vendors).
