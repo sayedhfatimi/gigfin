@@ -55,7 +55,10 @@ const UK = {
   // applied to taxable income after the personal allowance
   incomeBands: [
     { width: 37700, rate: 0.2 },
-    { width: 74870, rate: 0.4 }, // basic-rate limit up to £125,140
+    // Higher rate up to £125,140 of taxable income (HMRC: £37,701–£125,140
+    // after allowances), so the band is 125,140 - 37,700 wide whatever the
+    // tapered allowance is.
+    { width: 87440, rate: 0.4 },
     { width: Number.POSITIVE_INFINITY, rate: 0.45 },
   ] satisfies Band[],
   // Class 4 NIC on profit above the personal allowance threshold
