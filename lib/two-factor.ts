@@ -12,14 +12,16 @@ type SessionState = {
 // Which 2FA action to offer. Nothing until the session has resolved: while
 // useSession() is loading, `twoFactorEnabled` reads as false, and Better
 // Auth's /two-factor/enable replaces an existing secret and backup codes
-// (R4-02). A session that failed to load (or resolved without a user) is an
-// error, so the card can offer a retry instead of "Checking…" forever.
+// (R4-02). A session with no user once loading has finished (it failed to
+// load) is an error, so the card can offer a retry instead of "Checking…"
+// forever. An error alongside a user is a failed background refetch: Better
+// Auth keeps the last data, so the user's 2FA state is still known.
 export function twoFactorAction(
   session: SessionState,
 ): "loading" | "error" | "enable" | "disable" {
   if (session.isPending) return "loading";
   const user = session.data?.user;
-  if (session.error || !user) return "error";
+  if (!user) return "error";
   return user.twoFactorEnabled ? "disable" : "enable";
 }
 

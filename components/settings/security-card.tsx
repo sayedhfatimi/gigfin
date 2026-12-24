@@ -89,11 +89,9 @@ export function SecurityCard() {
               <Button
                 variant="outline"
                 size="sm"
-                onClick={() => {
-                  session.refetch().catch(() => {
-                    toast.error("Still couldn't load your account. Try again.");
-                  });
-                }}
+                // refetch() never rejects: a failed retry just leaves this
+                // error state in place.
+                onClick={() => session.refetch()}
               >
                 Retry
               </Button>
