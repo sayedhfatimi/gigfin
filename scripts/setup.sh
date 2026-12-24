@@ -24,7 +24,8 @@
 set -e
 
 INSTANCE_NAME="${CONVEX_INSTANCE_NAME:-gigfin}"
-BACKEND_IMAGE="${CONVEX_BACKEND_IMAGE:-ghcr.io/convex/convex-backend:latest}"
+# Keep in step with the convex image pinned in docker-compose.yml.
+BACKEND_IMAGE="${CONVEX_BACKEND_IMAGE:-ghcr.io/convex/convex-backend:26984c6a3edad03fda0d181642f0eb25b1107ed2}"
 
 for bin in docker openssl; do
   if ! command -v "$bin" >/dev/null 2>&1; then
