@@ -15,6 +15,9 @@ export function parseNonNegativeAmount(input: string): AmountResult {
   if (minor < 0) {
     return { ok: false, message: "Amounts can't be negative." };
   }
+  if (minor > Number.MAX_SAFE_INTEGER) {
+    return { ok: false, message: "That amount is too large." };
+  }
   return { ok: true, minor };
 }
 

@@ -170,7 +170,9 @@ export function buildShiftRows(text: string) {
       if (parsed === null) return null;
       endMinutes = parsed;
     }
+    // The server's shift limits: platform up to 80, notes up to 500.
     if (platform && platform.length > 80) return null;
+    if (notes && notes.length > 500) return null;
     return {
       date,
       startMinutes,
@@ -238,11 +240,12 @@ const sentence = (text: string) => {
   return /[.!?]$/.test(t) ? t : `${t}.`;
 };
 
+// The usual reason the server skips a row the client let through. The client
+// applies the server's per-row limits, so this is the likely one, but the
+// server may have others.
 const OPEN_RULE: Record<string, string> = {
-  shift:
-    "only one shift can be open at a time, so extra open shifts are skipped",
-  mileage:
-    "only one trip can be open at a time, so extra open trips are skipped",
+  shift: "for example, only one shift can be open at a time",
+  mileage: "for example, only one trip can be open at a time",
 };
 
 export function importSummary({
