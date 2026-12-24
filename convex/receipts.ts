@@ -61,6 +61,9 @@ export const attach = authedMutationV({
           .gte("createdAt", blob._creationTime - TICKET_TTL_MS)
           .lte("createdAt", blob._creationTime),
       )
+      // The latest ticket issued before the blob was stored: the one its
+      // upload most likely used, so concurrent uploads each keep theirs.
+      .order("desc")
       .first();
     if (!ticket) {
       throw appError(
