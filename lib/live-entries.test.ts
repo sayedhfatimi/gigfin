@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { formatDuration } from "./format";
 import {
+  endShiftAt,
   isOpenReading,
   isOpenShift,
   shiftElapsedMinutes,
@@ -49,6 +50,25 @@ describe("shiftElapsedMinutes (R3-05)", () => {
   it("never goes negative", () => {
     const shift = { date: "2026-12-25", startMinutes: 9 * 60 };
     expect(shiftElapsedMinutes(shift, at(2026, 12, 24, 10))).toBe(0);
+  });
+});
+
+describe("endShiftAt: the decision at the moment End is pressed (R3-05)", () => {
+  const shift = { date: "2026-12-23", startMinutes: 9 * 60 };
+
+  it("ends at the click's minute while the shift is under a day", () => {
+    expect(endShiftAt(shift, new Date(2026, 11, 24, 8, 59, 45))).toEqual({
+      mode: "now",
+      endMinutes: 8 * 60 + 59,
+    });
+  });
+
+  it("switches to asking if the day has run out since the card last refreshed", () => {
+    // Card showed "now" mode at 08:59:45; End pressed at 09:00:05 would store
+    // 09:00 -> 09:00 = 0 minutes.
+    expect(endShiftAt(shift, new Date(2026, 11, 24, 9, 0, 5))).toEqual({
+      mode: "ask",
+    });
   });
 });
 

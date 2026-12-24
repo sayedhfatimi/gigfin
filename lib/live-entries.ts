@@ -1,3 +1,5 @@
+import { localDateOf } from "./local-day";
+
 // Helpers for live-logged entries: a shift started with one tap and not yet
 // ended, or an odometer reading with a start but no end.
 
@@ -6,8 +8,6 @@ export const isOpenShift = (row: { endMinutes?: number }) =>
 
 export const isOpenReading = (row: { endReading?: number }) =>
   row.endReading === undefined;
-
-import { localDateOf } from "./local-day";
 
 type ShiftStart = { date: string; startMinutes: number };
 
@@ -44,4 +44,15 @@ export function shiftElapsedMinutes(shift: ShiftStart, now: Date): number {
 export function shiftEndMode(shift: ShiftStart, now: Date): "now" | "ask" {
   const elapsed = wallClockElapsed(shift, now);
   return elapsed >= 0 && elapsed < MINUTES_PER_DAY ? "now" : "ask";
+}
+
+// What pressing "End shift" should do at `now`. The card's mode refreshes
+// every 30 s, so it is decided again at the click: a shift that has just
+// reached a full day would otherwise be stored as 0 minutes.
+export function endShiftAt(
+  shift: ShiftStart,
+  now: Date,
+): { mode: "now"; endMinutes: number } | { mode: "ask" } {
+  if (shiftEndMode(shift, now) === "ask") return { mode: "ask" };
+  return { mode: "now", endMinutes: now.getHours() * 60 + now.getMinutes() };
 }
