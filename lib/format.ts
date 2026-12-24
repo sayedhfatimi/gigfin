@@ -12,23 +12,34 @@ export function formatMoney(
   }).format(minor / 100);
 }
 
-// Accepted shapes once currency symbols and spaces are gone. A lone dot is the
+// Accepted number shapes once the sign, symbol and spaces are gone. A lone dot is the
 // decimal point, however many digits follow ("1.459" a litre, rounded to minor
 // units). A comma is a decimal point only when it is the single comma and 1–2
 // digits follow it ("12,50"); dots are thousands separators only before such a
 // comma ("1.234,56"). Commas in valid groups of three are thousands separators
 // ("1,234", "1,234.56"). Any other comma use is ambiguous and rejected
 // ("1,2,3", "12,3456", and "0,245", since a group can't start with 0).
-const PLAIN = /^-?(\d+\.?\d*|\.\d+)$/;
-const COMMA_DECIMAL = /^-?\d*,\d{1,2}$/;
-const DOT_GROUPS_COMMA_DECIMAL = /^-?[1-9]\d{0,2}(\.\d{3})+,\d{1,2}$/;
-const COMMA_GROUPS = /^-?[1-9]\d{0,2}(,\d{3})+(\.\d*)?$/;
+const PLAIN = /^(\d+\.?\d*|\.\d+)$/;
+const COMMA_DECIMAL = /^\d*,\d{1,2}$/;
+const DOT_GROUPS_COMMA_DECIMAL = /^[1-9]\d{0,2}(\.\d{3})+,\d{1,2}$/;
+const COMMA_GROUPS = /^[1-9]\d{0,2}(,\d{3})+(\.\d*)?$/;
+
+// The whole input: an optional "-" and currency symbol (either order) before
+// the number, or the symbol after it; spaces allowed. Anything else ("24.5p",
+// "(12.50)", "1e3", "EUR 12") doesn't match and is rejected.
+const SHAPE = /^(-?)\s*([£$€]?)\s*(-?)\s*([\d.,\s]+?)\s*([£$€]?)$/;
 
 // Parse a user-typed major-unit amount (e.g. "41.50", "12,50", "£1,234.56")
 // into integer minor units. Returns null for anything that isn't a number or
 // whose separators are ambiguous (e.g. "1,2,3"), rather than guessing.
 export function parseMoneyToMinor(input: string): number | null {
-  const s = input.replace(/[^0-9.,-]/g, "");
+  const m = SHAPE.exec(input.trim());
+  if (!m) return null;
+  const [, signBefore, symbolBefore, signAfter, body, symbolAfter] = m;
+  if (signBefore && signAfter) return null;
+  if (symbolBefore && symbolAfter) return null;
+  const negative = Boolean(signBefore || signAfter);
+  const s = body.replace(/\s/g, "");
   let normalised: string;
   if (PLAIN.test(s)) normalised = s;
   else if (COMMA_DECIMAL.test(s)) normalised = s.replace(",", ".");
@@ -36,9 +47,18 @@ export function parseMoneyToMinor(input: string): number | null {
     normalised = s.replace(/\./g, "").replace(",", ".");
   else if (COMMA_GROUPS.test(s)) normalised = s.replace(/,/g, "");
   else return null;
-  const n = Number.parseFloat(normalised);
-  if (!Number.isFinite(n)) return null;
-  return Math.round(n * 100);
+  return toMinorHalfAwayFromZero(normalised, negative);
+}
+
+// Round a plain decimal string ("12.345") to minor units from its digits, half
+// away from zero, so exact half-pennies ("0.285") never misround through
+// binary floating point.
+function toMinorHalfAwayFromZero(decimal: string, negative: boolean): number {
+  const [whole, frac = ""] = decimal.split(".");
+  const digits = `${frac}000`;
+  let minor = Number(whole || "0") * 100 + Number(digits.slice(0, 2));
+  if (Number(digits[2]) >= 5) minor += 1;
+  return negative && minor !== 0 ? -minor : minor;
 }
 
 // An ISO calendar date is a day, not an instant: build it at UTC midnight and
