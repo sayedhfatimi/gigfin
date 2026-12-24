@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { parseNonNegativeAmount, resolveExpenseVendor } from "./expense-input";
+import {
+  parseNonNegativeAmount,
+  parseUnitRate,
+  resolveExpenseVendor,
+} from "./expense-input";
 
 describe("parseNonNegativeAmount (R3-11)", () => {
   it("returns minor units for an amount", () => {
@@ -112,5 +116,20 @@ describe("resolveExpenseVendor (R3-10)", () => {
         initial: tagged,
       }),
     ).toEqual(tagged);
+  });
+});
+
+describe("parseUnitRate (R4-12)", () => {
+  it("accepts a positive rate", () => {
+    expect(parseUnitRate("0.25")).toEqual({ ok: true, minor: 25 });
+  });
+
+  it("rejects zero, negative and sub-minor-unit rates", () => {
+    for (const bad of ["0", "-0.25", "0.004"]) {
+      const res = parseUnitRate(bad);
+      expect(res.ok, bad).toBe(false);
+      if (!res.ok) expect(res.message).toMatch(/above zero/);
+    }
+    expect(parseUnitRate("").ok).toBe(false);
   });
 });

@@ -18,6 +18,15 @@ export function parseNonNegativeAmount(input: string): AmountResult {
   return { ok: true, minor };
 }
 
+// A charging/fuel vendor's unit rate in minor units. Zero or negative rates
+// (including ones that round to 0) are rejected (R4-12).
+export function parseUnitRate(input: string): AmountResult {
+  const minor = parseMoneyToMinor(input);
+  if (minor === null) return { ok: false, message: "Enter a rate." };
+  if (minor <= 0) return { ok: false, message: "Enter a rate above zero." };
+  return { ok: true, minor };
+}
+
 type Vendor<Id, Unit> = { _id: Id; unitRateMinor: number; unitRateUnit: Unit };
 
 type VendorFields<Id, Unit> = {
