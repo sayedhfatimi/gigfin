@@ -11,6 +11,20 @@ const nextConfig: NextConfig = {
     agentUpgrade: false,
     globalNotFound: true,
   },
+  // No site may frame GigFin (clickjacking on settings actions). The CSP carries
+  // only frame-ancestors so it restricts nothing else; X-Frame-Options covers
+  // older browsers.
+  async headers() {
+    return [
+      {
+        source: "/:path*",
+        headers: [
+          { key: "X-Frame-Options", value: "DENY" },
+          { key: "Content-Security-Policy", value: "frame-ancestors 'none'" },
+        ],
+      },
+    ];
+  },
 };
 
 export default nextConfig;
