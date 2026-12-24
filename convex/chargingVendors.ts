@@ -40,10 +40,21 @@ export const update = authedMutation({
   },
 });
 
+// On delete, clear the vendor from the owner's expenses (keeping each
+// expense's unit-rate snapshot), rather than leaving dangling ids (R1-05).
 export const remove = authedMutation({
   args: { id: zid("chargingVendors") },
   handler: async (ctx, args) => {
     requireOwner(ctx.userId, await ctx.db.get(args.id));
+    const refs = await ctx.db
+      .query("expenses")
+      .withIndex("by_vendor", (q) => q.eq("vendorId", args.id))
+      .collect();
+    for (const e of refs) {
+      if (e.userId === ctx.userId) {
+        await ctx.db.patch(e._id, { vendorId: undefined });
+      }
+    }
     await ctx.db.delete(args.id);
   },
 });
