@@ -69,7 +69,12 @@ export function firstOnOrAfter(
 ): string {
   let due = next;
   for (let i = 0; due < today; i++) {
-    if (i > 100_000) throw new Error(`Runaway schedule from ${next}`);
+    if (i > 100_000) {
+      throw appError(
+        ERROR_CODES.INVALID_INPUT,
+        `This schedule's next due date (${next}) is too far in the past.`,
+      );
+    }
     due = advance(due, cadence, anchorDay);
   }
   return due;
@@ -81,6 +86,22 @@ export function utcToday(now: number = Date.now()): string {
 }
 
 const DAY_MS = 86_400_000;
+
+// How far in the past a new template's first due date may be: a year of
+// catch-up at most, so adding a template can't create thousands of rows.
+export const MAX_BACKFILL_DAYS = 366;
+
+export function assertRecentDueDate(nextDueDate: string, today: string) {
+  if (
+    Date.parse(today) - Date.parse(nextDueDate) >
+    MAX_BACKFILL_DAYS * DAY_MS
+  ) {
+    throw appError(
+      ERROR_CODES.INVALID_INPUT,
+      "The first due date can be at most a year ago. Log older entries one by one instead.",
+    );
+  }
+}
 
 // The "today" a user-triggered materialisation runs against (R1-11): the
 // client's local date when given, which must be a real date within one day of

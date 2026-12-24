@@ -1,3 +1,4 @@
+import { ConvexError } from "convex/values";
 import { describe, expect, it } from "vitest";
 import { advance, dueDates, firstOnOrAfter, resolveToday } from "./recurring";
 
@@ -117,5 +118,13 @@ describe("resolveToday (R1-11)", () => {
     expect(() => resolveToday("2026-12-30", now)).toThrow();
     expect(() => resolveToday("2027-01-03", now)).toThrow();
     expect(() => resolveToday("2027-02-30", now)).toThrow();
+  });
+});
+
+describe("firstOnOrAfter runaway guard (R1-04 follow-up)", () => {
+  it("throws a ConvexError rather than a plain Error", () => {
+    expect(() =>
+      firstOnOrAfter("1000-01-01", "weekly", undefined, "9000-01-01"),
+    ).toThrow(ConvexError);
   });
 });

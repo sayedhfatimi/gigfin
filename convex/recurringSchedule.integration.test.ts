@@ -71,6 +71,37 @@ describe("R1-03: validated due dates and a fanned-out cron", () => {
     }
   });
 
+  it("add refuses a first due date more than 366 days ago", async () => {
+    const { t, as } = setup();
+    // Today is 2026-12-24; 2025-12-23 is 366 days before it.
+    await expectCode(
+      as(A).mutation(api.recurring.add, {
+        expenseType: "phone",
+        amountMinor: 100,
+        cadence: "weekly",
+        nextDueDate: "2025-12-22",
+      }),
+      "INVALID_INPUT",
+    );
+    await expectCode(
+      as(A).mutation(api.recurringIncome.add, {
+        platform: "Retainer",
+        amountMinor: 100,
+        cadence: "weekly",
+        nextDueDate: "2020-01-01",
+      }),
+      "INVALID_INPUT",
+    );
+    await as(A).mutation(api.recurring.add, {
+      expenseType: "phone",
+      amountMinor: 100,
+      cadence: "monthly",
+      nextDueDate: "2025-12-23",
+    });
+    await drain(t);
+    expect(await expenseDates(t, A)).toHaveLength(13);
+  });
+
   it("one corrupt template doesn't stop the cron for other users", async () => {
     const { t } = setup();
     await t.run(async (ctx) => {
