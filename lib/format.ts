@@ -13,13 +13,13 @@ export function formatMoney(
 }
 
 // Accepted shapes once currency symbols and spaces are gone. A lone dot is the
-// decimal point. A comma is a decimal point only when it is the single comma and
-// 1–2 digits follow it ("12,50", "1.234,56"); commas in valid groups of three
-// are thousands separators ("1,234", "1,234.56"). Anything else is ambiguous,
-// including dot groups with no decimal comma ("1.234": 1.234 or 1,234?) and a
-// "group" that starts with 0 ("0,245").
+// decimal point, however many digits follow ("1.459" a litre, rounded to minor
+// units). A comma is a decimal point only when it is the single comma and 1–2
+// digits follow it ("12,50"); dots are thousands separators only before such a
+// comma ("1.234,56"). Commas in valid groups of three are thousands separators
+// ("1,234", "1,234.56"). Any other comma use is ambiguous and rejected
+// ("1,2,3", "12,3456", and "0,245", since a group can't start with 0).
 const PLAIN = /^-?(\d+\.?\d*|\.\d+)$/;
-const DOT_GROUPS_ONLY = /^-?[1-9]\d{0,2}(\.\d{3})+$/;
 const COMMA_DECIMAL = /^-?\d*,\d{1,2}$/;
 const DOT_GROUPS_COMMA_DECIMAL = /^-?[1-9]\d{0,2}(\.\d{3})+,\d{1,2}$/;
 const COMMA_GROUPS = /^-?[1-9]\d{0,2}(,\d{3})+(\.\d*)?$/;
@@ -30,7 +30,6 @@ const COMMA_GROUPS = /^-?[1-9]\d{0,2}(,\d{3})+(\.\d*)?$/;
 export function parseMoneyToMinor(input: string): number | null {
   const s = input.replace(/[^0-9.,-]/g, "");
   let normalised: string;
-  if (DOT_GROUPS_ONLY.test(s)) return null;
   if (PLAIN.test(s)) normalised = s;
   else if (COMMA_DECIMAL.test(s)) normalised = s.replace(",", ".");
   else if (DOT_GROUPS_COMMA_DECIMAL.test(s))

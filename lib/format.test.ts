@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { parseCSV } from "./csv";
 import {
   formatDate,
   formatDuration,
@@ -65,9 +66,45 @@ describe("parseMoneyToMinor", () => {
     expect(parseMoneyToMinor("1-2")).toBeNull();
     // A group that starts with 0 is no thousands group: 0,245 is ambiguous.
     expect(parseMoneyToMinor("0,245")).toBeNull();
-    // Dot groups of three without a decimal comma could be 1.234 or 1,234.
-    expect(parseMoneyToMinor("1.234")).toBeNull();
+    // Dots are thousands separators only before a decimal comma.
     expect(parseMoneyToMinor("12.345.678")).toBeNull();
+  });
+
+  it("reads a single dot as the decimal point, three decimals included", () => {
+    // Fuel prices: UK £/litre, US $/gallon; unit rates; rounded to minor units.
+    expect(parseMoneyToMinor("1.459")).toBe(146);
+    expect(parseMoneyToMinor("3.499")).toBe(350);
+    expect(parseMoneyToMinor("1.050")).toBe(105);
+    expect(parseMoneyToMinor("0.245")).toBe(25);
+    expect(parseMoneyToMinor("1.234")).toBe(123);
+  });
+
+  it("reads space-grouped thousands with a decimal comma", () => {
+    expect(parseMoneyToMinor("1 234,56")).toBe(123456);
+  });
+
+  it("parses CSV import amounts the same way", () => {
+    // The Settings → Data import reads column 3 of parseCSV rows.
+    const rows = parseCSV(
+      [
+        "2026-06-01,Uber,12.50",
+        '2026-06-02,Uber,"1,234.56"',
+        '2026-06-03,Uber,"12,50"',
+        "2026-06-04,Uber,1.459",
+        '2026-06-05,Uber,"1.234,56"',
+        '2026-06-06,Uber,"1,2,3"',
+        '2026-06-07,Uber,"0,245"',
+      ].join("\n"),
+    );
+    expect(rows.map((r) => parseMoneyToMinor(r[2] ?? ""))).toEqual([
+      1250,
+      123456,
+      1250,
+      146,
+      123456,
+      null,
+      null,
+    ]);
   });
 });
 
