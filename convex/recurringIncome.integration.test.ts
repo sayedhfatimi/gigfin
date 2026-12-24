@@ -60,7 +60,8 @@ describe("recurringIncome.materializeRows", () => {
     expect(tpl?.nextDueDate).toBe("2026-05-15");
   });
 
-  it("caps catch-up at 60 insertions for a long-stale schedule", async () => {
+  // One pass inserts one batch of 60; follow-up batches are scheduled (R1-10).
+  it("caps one pass at 60 insertions for a long-stale schedule", async () => {
     const t = convexTest(schema, modules);
     await t.run(async (ctx) => {
       const tpl = await seedTemplate(ctx, {

@@ -22,6 +22,7 @@ import type * as income from "../income.js";
 import type * as lib_constants from "../lib/constants.js";
 import type * as lib_errors from "../lib/errors.js";
 import type * as lib_functions from "../lib/functions.js";
+import type * as lib_materialize from "../lib/materialize.js";
 import type * as lib_owner from "../lib/owner.js";
 import type * as lib_period from "../lib/period.js";
 import type * as lib_recurring from "../lib/recurring.js";
@@ -55,6 +56,7 @@ declare const fullApi: ApiFromModules<{
   "lib/constants": typeof lib_constants;
   "lib/errors": typeof lib_errors;
   "lib/functions": typeof lib_functions;
+  "lib/materialize": typeof lib_materialize;
   "lib/owner": typeof lib_owner;
   "lib/period": typeof lib_period;
   "lib/recurring": typeof lib_recurring;

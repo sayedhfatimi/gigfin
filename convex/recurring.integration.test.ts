@@ -98,7 +98,9 @@ describe("materializeRows", () => {
     });
   });
 
-  it("caps catch-up at 60 insertions for a long-stale schedule", async () => {
+  // One pass inserts one batch of 60; the rest of the catch-up runs in
+  // scheduled follow-up batches (R1-10, see recurringSchedule.integration).
+  it("caps one pass at 60 insertions for a long-stale schedule", async () => {
     const t = convexTest(schema, modules);
     await t.run(async (ctx) => {
       const tpl = await seedTemplate(ctx, {
@@ -116,7 +118,8 @@ describe("materializeRows", () => {
     );
     expect(expenses).toHaveLength(60);
 
-    // Capped before catching up — next due date is still well before today.
+    // One batch in — next due date is still well before today, and a
+    // follow-up batch is scheduled.
     const tpl = await t.run(async (ctx) =>
       ctx.db
         .query("recurringExpenses")
