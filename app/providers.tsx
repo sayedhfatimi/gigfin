@@ -14,7 +14,7 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import { authClient } from "@/lib/auth-client";
-import { convexUrlProblem } from "@/lib/convex-url";
+import { checkConvexUrl } from "@/lib/convex-url";
 
 export function Providers({
   children,
@@ -27,9 +27,9 @@ export function Providers({
   // built image works against any self-hosted Convex backend. Without a usable
   // URL the client would throw during render, so the operator gets an
   // explicit configuration page instead (R3-22).
-  const problem = convexUrlProblem(convexUrl);
+  const check = checkConvexUrl(convexUrl);
   const [convex] = useState(() =>
-    problem ? null : new ConvexReactClient(convexUrl),
+    check.ok ? new ConvexReactClient(check.url) : null,
   );
 
   return (
@@ -46,7 +46,7 @@ export function Providers({
           <Toaster richColors closeButton />
         </ConvexBetterAuthProvider>
       ) : (
-        <ConfigurationError problem={problem ?? ""} />
+        <ConfigurationError problem={check.ok ? "" : check.problem} />
       )}
     </ThemeProvider>
   );

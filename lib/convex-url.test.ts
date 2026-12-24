@@ -1,20 +1,39 @@
 import { describe, expect, it } from "vitest";
-import { convexUrlProblem } from "./convex-url";
+import { checkConvexUrl } from "./convex-url";
 
-describe("convexUrlProblem (R3-22)", () => {
+describe("checkConvexUrl (R3-22)", () => {
   it("accepts an absolute http(s) URL", () => {
-    expect(convexUrlProblem("http://127.0.0.1:3210")).toBeNull();
-    expect(convexUrlProblem("https://convex.example.lan")).toBeNull();
+    expect(checkConvexUrl("http://127.0.0.1:3210")).toEqual({
+      ok: true,
+      url: "http://127.0.0.1:3210",
+    });
+    expect(checkConvexUrl("https://convex.example.lan")).toEqual({
+      ok: true,
+      url: "https://convex.example.lan",
+    });
+  });
+
+  it("returns the trimmed URL to hand to the client", () => {
+    // An env file line with a trailing space or newline.
+    expect(checkConvexUrl("  http://127.0.0.1:3210 \n")).toEqual({
+      ok: true,
+      url: "http://127.0.0.1:3210",
+    });
   });
 
   it("reports a missing URL", () => {
-    expect(convexUrlProblem("")).toMatch(/not set/);
-    expect(convexUrlProblem("   ")).toMatch(/not set/);
+    for (const empty of ["", "   "]) {
+      const res = checkConvexUrl(empty);
+      expect(res.ok).toBe(false);
+      if (!res.ok) expect(res.problem).toMatch(/not set/);
+    }
   });
 
   it("reports a URL the Convex client would reject", () => {
-    expect(convexUrlProblem("127.0.0.1:3210")).toMatch(/not a valid/);
-    expect(convexUrlProblem("ftp://host")).toMatch(/not a valid/);
-    expect(convexUrlProblem("not a url")).toMatch(/not a valid/);
+    for (const bad of ["127.0.0.1:3210", "ftp://host", "not a url"]) {
+      const res = checkConvexUrl(bad);
+      expect(res.ok, bad).toBe(false);
+      if (!res.ok) expect(res.problem).toMatch(/not a valid/);
+    }
   });
 });
