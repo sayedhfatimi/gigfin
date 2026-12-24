@@ -12,6 +12,7 @@
         "@dnd-kit/modifiers": "^9.0.0",
         "@dnd-kit/sortable": "^10.0.0",
         "@dnd-kit/utilities": "^3.2.2",
+        "@noble/hashes": "2.2.0",
         "@tanstack/react-table": "^8.21.3",
         "better-auth": "~1.6.17",
         "class-variance-authority": "^0.7.1",

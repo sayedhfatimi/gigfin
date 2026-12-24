@@ -280,6 +280,34 @@ describe("resuming a migration after a failure", () => {
   });
 });
 
+describe("chunk hashes in the Convex runtime", () => {
+  it("store the same SHA-256 as before for the same rows", async () => {
+    const { t, as } = setup();
+    const c = as(A);
+    const part = {
+      income: [{ platform: "Uber", amountMinor: 1200, date: "2026-01-10" }],
+      expenses: [
+        {
+          expenseType: "parking" as const,
+          amountMinor: 200,
+          date: "2026-01-06",
+          notes: "領収書 ملاحظة",
+        },
+      ],
+      odometers: [{ date: "2026-01-07", startReading: 1000 }],
+    };
+    const s = await start(c, { vehicles: [], charging: [], parts: [part] });
+    await send(c, s, 0, part);
+    const [stored] = await t.run((ctx) =>
+      ctx.db.query("migrationChunks").collect(),
+    );
+    // Recorded from the Web Crypto implementation (lib/migrate-v1.test.ts).
+    expect(stored.hash).toBe(
+      "2b6d3a3e885bf0e68bebb4cba60d1cad376fadceaaaf697cc9df8dfa1da37596",
+    );
+  });
+});
+
 describe("R1-13: re-running the migration", () => {
   it("is refused when the account already has ledger data", async () => {
     const { t, as } = setup();
