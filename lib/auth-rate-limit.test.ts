@@ -1,10 +1,14 @@
 import { describe, expect, it } from "vitest";
 import {
-  accountKey,
+  ACCOUNT_BACKSTOP_RULE,
+  ACCOUNT_IP_RULE,
+  ACCOUNT_RULE,
+  checksFor,
   decide,
-  ipKey,
-  normaliseEmail,
+  emailAccount,
+  IP_FAILURE_RULE,
   type Rule,
+  refund,
 } from "./auth-rate-limit";
 
 const rule: Rule = { window: 10, max: 2 };
@@ -21,8 +25,11 @@ describe("decide (fixed window)", () => {
       allowed: true,
       next: { count: 2, lastRequest: 1_000 },
     });
-    const c = decide(b.next, rule, 3_000);
-    expect(c).toEqual({ allowed: false, retryAfter: 8, next: null });
+    expect(decide(b.next, rule, 3_000)).toEqual({
+      allowed: false,
+      retryAfter: 8,
+      next: null,
+    });
     // A refused request doesn't extend the window.
     expect(decide(b.next, rule, 11_000)).toMatchObject({
       allowed: true,
@@ -37,20 +44,45 @@ describe("decide (fixed window)", () => {
   });
 });
 
+describe("refund", () => {
+  it("gives back one unit in the same window only", () => {
+    expect(refund({ count: 2, lastRequest: 5 }, 5)).toEqual({
+      count: 1,
+      lastRequest: 5,
+    });
+    expect(refund({ count: 2, lastRequest: 9 }, 5)).toBeNull();
+    expect(refund({ count: 0, lastRequest: 5 }, 5)).toBeNull();
+    expect(refund(null, 5)).toBeNull();
+  });
+});
+
 describe("keys", () => {
-  it("normalises emails and hashes account ids", async () => {
-    expect(normaliseEmail("  Me@Example.COM ")).toBe("me@example.com");
-    const key = await accountKey("sign-in", "me@example.com");
-    expect(key).toMatch(/^account\|sign-in\|[0-9a-f]{32}$/);
-    expect(key).not.toContain("example");
-    expect(await accountKey("sign-in", "me@example.com")).toBe(key);
-    expect(await accountKey("sign-up", "me@example.com")).not.toBe(key);
+  it("accepts only email-shaped account keys, normalised", () => {
+    expect(emailAccount("  Me@Example.COM ")).toBe("me@example.com");
+    for (const junk of [undefined, 42, "", "not-an-email", "a b@c", "@x"]) {
+      expect(emailAccount(junk)).toBeNull();
+    }
   });
 
-  it("separates trusted IPs from the shared bucket", () => {
-    expect(ipKey("203.0.113.7", "/sign-in/email")).toBe(
-      "ip|203.0.113.7|/sign-in/email",
-    );
-    expect(ipKey(null, "/sign-in/email")).toBe("no-trusted-ip|/sign-in/email");
+  it("uses one per-account counter without a trusted IP", async () => {
+    const checks = await checksFor("password", "me@example.com", null);
+    expect(checks).toHaveLength(1);
+    expect(checks[0].rule).toBe(ACCOUNT_RULE);
+    expect(checks[0].key).not.toContain("example");
+  });
+
+  it("uses (account, IP), the account backstop and the IP cap with one", async () => {
+    const checks = await checksFor("password", "me@example.com", "203.0.113.7");
+    expect(checks.map((c) => c.rule)).toEqual([
+      ACCOUNT_IP_RULE,
+      ACCOUNT_BACKSTOP_RULE,
+      IP_FAILURE_RULE,
+    ]);
+    const other = await checksFor("password", "me@example.com", "198.51.100.1");
+    expect(other[0].key).not.toBe(checks[0].key);
+    expect(other[1].key).toBe(checks[1].key);
+    expect(
+      (await checksFor("second-factor", "me@example.com", null))[0].key,
+    ).not.toBe((await checksFor("password", "me@example.com", null))[0].key);
   });
 });

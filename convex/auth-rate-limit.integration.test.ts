@@ -1,8 +1,9 @@
 // @vitest-environment edge-runtime
 /// <reference types="vite/client" />
-// Auth rate limiting (R1-02 / RX-02): brute force on one account is throttled
-// whatever IP the attacker claims, a trusted client IP gets its own bucket, and
-// nobody can lock everyone else out (there is no small shared bucket).
+// Auth rate limiting (R1-02 / RX-02). Only failed credential attempts count.
+// Without a trusted client IP there is no shared bucket at all, only a
+// per-account limit; with one, the limit is per (account, IP) plus a
+// per-account backstop and a per-IP cap. Nobody can lock out other users.
 import { convexTest } from "convex-test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -11,7 +12,13 @@ import {
   signClientIp,
   TRUSTED_CLIENT_IP_HEADER,
 } from "../lib/auth-client-ip";
-import { ACCOUNT_RULE, SHARED_RULE } from "../lib/auth-rate-limit";
+import {
+  ACCOUNT_BACKSTOP_RULE,
+  ACCOUNT_IP_RULE,
+  ACCOUNT_RULE,
+  IP_FAILURE_RULE,
+  PRUNE_MARKER_KEY,
+} from "../lib/auth-rate-limit";
 import betterAuthSchema from "../node_modules/@convex-dev/better-auth/dist/component/schema.js";
 import { components } from "./_generated/api";
 import schema from "./schema";
@@ -60,11 +67,11 @@ async function signedHeaders(ip: string): Promise<Record<string, string>> {
 
 // Every header an attacker might rotate to look like a new client.
 const spoofed = (i: number) => ({
-  "x-forwarded-for": `192.0.2.${i + 1}`,
-  "x-real-ip": `192.0.2.${i + 1}`,
-  [CLIENT_IP_HEADER]: `192.0.2.${i + 1}`,
+  "x-forwarded-for": `192.0.2.${(i % 250) + 1}`,
+  "x-real-ip": `192.0.2.${(i % 250) + 1}`,
+  [CLIENT_IP_HEADER]: `192.0.2.${(i % 250) + 1}`,
   [CLIENT_IP_SIGNATURE_HEADER]: "00".repeat(32),
-  [TRUSTED_CLIENT_IP_HEADER]: `192.0.2.${i + 1}`,
+  [TRUSTED_CLIENT_IP_HEADER]: `192.0.2.${(i % 250) + 1}`,
 });
 
 async function statuses(n: number, make: (i: number) => Promise<Response>) {
@@ -72,6 +79,8 @@ async function statuses(n: number, make: (i: number) => Promise<Response>) {
   for (let i = 0; i < n; i++) out.push((await make(i)).status);
   return out;
 }
+
+const fails = (n: number) => Array(n).fill(401);
 
 function cookieHeader(res: Response): string {
   return res.headers
@@ -90,98 +99,74 @@ async function signUp(t: T, email = EMAIL) {
   return res;
 }
 
-const ACCOUNT_MAX = ACCOUNT_RULE.max;
-
 beforeEach(() => {
   vi.stubEnv("BETTER_AUTH_SECRET", SECRET);
   vi.stubEnv("SITE_URL", ORIGIN);
 });
 afterEach(() => {
+  vi.useRealTimers();
   vi.unstubAllEnvs();
 });
 
-describe("auth rate limiting", () => {
-  it("throttles repeated bad sign-ins from one trusted client IP", async () => {
+describe("without a trusted client IP", () => {
+  it("limits failed sign-ins per account, whatever headers are spoofed", async () => {
     const t = setup();
     await signUp(t);
-    const a = await signedHeaders("203.0.113.7");
-    // Per trusted IP: 3 requests per 10 s on credential endpoints.
-    expect(await statuses(5, () => badSignIn(t, a))).toEqual([
-      401, 401, 401, 429, 429,
+    const results = await statuses(ACCOUNT_RULE.max + 2, (i) =>
+      badSignIn(t, spoofed(i)),
+    );
+    expect(results).toEqual([...fails(ACCOUNT_RULE.max), 429, 429]);
+  });
+
+  it("never counts successful sign-ins", async () => {
+    const t = setup();
+    await signUp(t);
+    const ok = await statuses(ACCOUNT_RULE.max * 2, () =>
+      signIn(t, EMAIL, PASSWORD),
+    );
+    expect(ok.every((s) => s === 200)).toBe(true);
+    // The full failure budget is still there.
+    expect(await statuses(ACCOUNT_RULE.max + 1, () => badSignIn(t))).toEqual([
+      ...fails(ACCOUNT_RULE.max),
+      429,
     ]);
-    // A different client keeps its own IP bucket.
-    const b = await signedHeaders("198.51.100.20");
-    expect((await signIn(t, "other@example.com", "x", b)).status).toBe(401);
   });
 
-  it("throttles brute force on one account whatever IP is claimed", async () => {
-    const t = setup();
-    await signUp(t);
-    // Signed (trusted) IPs that change on every attempt.
-    const signed = await statuses(ACCOUNT_MAX + 2, async (i) =>
-      badSignIn(t, await signedHeaders(`203.0.113.${i + 10}`)),
-    );
-    expect(signed).toEqual([...Array(ACCOUNT_MAX).fill(401), 429, 429]);
-    // And the account limit also applies to unsigned, spoofed headers.
-    const t2 = setup();
-    await signUp(t2);
-    const unsigned = await statuses(ACCOUNT_MAX + 2, (i) =>
-      badSignIn(t2, spoofed(i)),
-    );
-    expect(unsigned).toEqual([...Array(ACCOUNT_MAX).fill(401), 429, 429]);
-  });
-
-  it("normalises the email for the account limit", async () => {
+  it("normalises the email", async () => {
     const t = setup();
     await signUp(t);
     const variants = [EMAIL, EMAIL.toUpperCase(), ` ${EMAIL} `];
-    const results = await statuses(ACCOUNT_MAX + 1, (i) =>
-      signIn(t, variants[i % variants.length], "wrong", spoofed(i)),
+    const results = await statuses(ACCOUNT_RULE.max + 1, (i) =>
+      signIn(t, variants[i % variants.length], "wrong"),
     );
     expect(results.at(-1)).toBe(429);
   });
 
-  it("can't be used to lock other users out (no trusted IP)", async () => {
+  it("has no shared bucket: floods can't lock out another user", async () => {
     const t = setup();
     await signUp(t);
-    // An attacker hammers a non-existent account far past every limit.
-    const attack = await statuses(40, () =>
-      signIn(t, "nobody@example.com", "guess", spoofed(0)),
+    await signUp(t, "attacker@example.com");
+    const attacker = cookieHeader(
+      await signIn(t, "attacker@example.com", PASSWORD),
     );
-    expect(attack).toContain(429);
-    // A real user, also without a trusted IP, still gets in.
+    const flood = [
+      // Empty bodies and junk emails: no account key, nothing is counted.
+      ...(await statuses(120, () => post(t, "/sign-in/email", {}))),
+      ...(await statuses(120, (i) =>
+        signIn(t, `fake-${i}@example.com`, "guess", spoofed(i)),
+      )),
+      ...(await statuses(120, () =>
+        post(t, "/sign-out", {}, { cookie: attacker }),
+      )),
+      ...(await statuses(120, () =>
+        post(t, "/revoke-sessions", {}, { cookie: attacker }),
+      )),
+    ];
+    expect(flood).not.toContain(429);
     expect((await signIn(t, EMAIL, PASSWORD)).status).toBe(200);
-  });
+  }, 120_000);
 
-  it("can't be used to lock other users out (trusted IPs)", async () => {
-    const t = setup();
-    await signUp(t);
-    await statuses(40, async (i) =>
-      signIn(
-        t,
-        "nobody@example.com",
-        "guess",
-        await signedHeaders(`198.51.100.${i + 1}`),
-      ),
-    );
-    const victim = await signedHeaders("203.0.113.99");
-    expect((await signIn(t, EMAIL, PASSWORD, victim)).status).toBe(200);
-  });
-
-  it("caps requests without a trusted IP generously, per endpoint", async () => {
-    const t = setup();
-    // Spraying distinct accounts passes the per-account limit; only the
-    // shared no-trusted-IP cap stops it, and only after SHARED_RULE.max.
-    const results = await statuses(SHARED_RULE.max + 1, (i) =>
-      signIn(t, `spray-${i}@example.com`, "guess", spoofed(i)),
-    );
-    expect(results.slice(0, SHARED_RULE.max).every((s) => s === 401)).toBe(
-      true,
-    );
-    expect(results.at(-1)).toBe(429);
-  }, 60_000);
-
-  it("throttles two-factor verification per account", async () => {
+  it("limits two-factor codes per account", async () => {
     const t = setup();
     await signUp(t);
     await t.run(async (ctx) => {
@@ -197,33 +182,92 @@ describe("auth rate limiting", () => {
     expect(await first.json()).toMatchObject({ twoFactorRedirect: true });
     const cookie = cookieHeader(first);
     expect(cookie).toMatch(/two_factor=/);
-    const results = await statuses(ACCOUNT_MAX + 1, async (i) =>
+    const results = await statuses(ACCOUNT_RULE.max + 1, (i) =>
       post(
         t,
-        "/two-factor/verify-totp",
+        i % 2 ? "/two-factor/verify-backup-code" : "/two-factor/verify-totp",
         { code: "000000" },
-        { cookie, ...(await signedHeaders(`203.0.113.${i + 50}`)) },
+        { cookie, ...spoofed(i) },
       ),
     );
-    expect(results.slice(0, ACCOUNT_MAX)).not.toContain(429);
+    expect(results.slice(0, ACCOUNT_RULE.max)).not.toContain(429);
     expect(results.at(-1)).toBe(429);
   });
 
-  it("throttles password changes per account", async () => {
+  it("shares one password budget across password-checking endpoints", async () => {
     const t = setup();
     const cookie = cookieHeader(await signUp(t));
-    const results = await statuses(ACCOUNT_MAX + 1, async (i) =>
-      post(
-        t,
-        "/change-password",
-        { currentPassword: "wrong", newPassword: "another-long-password" },
-        { cookie, ...(await signedHeaders(`203.0.113.${i + 80}`)) },
-      ),
+    const attempts = [
+      () =>
+        post(
+          t,
+          "/change-password",
+          { currentPassword: "wrong", newPassword: "another-long-password" },
+          { cookie },
+        ),
+      () => post(t, "/verify-password", { password: "wrong" }, { cookie }),
+      () => post(t, "/two-factor/enable", { password: "wrong" }, { cookie }),
+    ];
+    const results = await statuses(ACCOUNT_RULE.max + 1, (i) =>
+      attempts[i % attempts.length](),
     );
-    expect(results.slice(0, ACCOUNT_MAX)).not.toContain(429);
+    expect(results.slice(0, ACCOUNT_RULE.max)).not.toContain(429);
     expect(results.at(-1)).toBe(429);
   });
+});
 
+describe("with a trusted client IP", () => {
+  it("an attacker's IP can't block the real user's IP", async () => {
+    const t = setup();
+    await signUp(t);
+    const attacker = await signedHeaders("198.51.100.66");
+    expect(
+      await statuses(ACCOUNT_IP_RULE.max + 2, () => badSignIn(t, attacker)),
+    ).toEqual([...fails(ACCOUNT_IP_RULE.max), 429, 429]);
+    const victim = await signedHeaders("203.0.113.7");
+    expect((await signIn(t, EMAIL, PASSWORD, victim)).status).toBe(200);
+  });
+
+  it("a per-account backstop catches guesses spread over many IPs", async () => {
+    const t = setup();
+    await signUp(t);
+    const max = ACCOUNT_BACKSTOP_RULE.max;
+    const results = await statuses(max + 1, async (i) =>
+      badSignIn(t, await signedHeaders(`10.${i >> 8}.${i & 255}.1`)),
+    );
+    expect(results).toEqual([...fails(max), 429]);
+  }, 60_000);
+
+  it("a refusal in one layer doesn't use up another layer's budget", async () => {
+    const t = setup();
+    await signUp(t);
+    const a = await signedHeaders("198.51.100.1");
+    // Many refused attempts from one IP: only the first 5 failures count
+    // toward the account backstop.
+    await statuses(ACCOUNT_IP_RULE.max + 20, () => badSignIn(t, a));
+    const rest = ACCOUNT_BACKSTOP_RULE.max - ACCOUNT_IP_RULE.max;
+    const results = await statuses(rest + 1, async (i) =>
+      badSignIn(t, await signedHeaders(`10.1.${i}.1`)),
+    );
+    expect(results).toEqual([...fails(rest), 429]);
+  }, 60_000);
+
+  it("caps failures per IP across accounts", async () => {
+    const t = setup();
+    const ip = await signedHeaders("198.51.100.200");
+    const results = await statuses(IP_FAILURE_RULE.max + 1, (i) =>
+      signIn(t, `spray-${i}@example.com`, "guess", ip),
+    );
+    expect(results).toEqual([...fails(IP_FAILURE_RULE.max), 429]);
+    // Another client is unaffected.
+    const other = await signedHeaders("203.0.113.8");
+    expect((await signIn(t, "spray-0@example.com", "x", other)).status).toBe(
+      401,
+    );
+  }, 60_000);
+});
+
+describe("housekeeping", () => {
   it("never throttles session reads and token/key fetches", async () => {
     const t = setup();
     for (const path of [
@@ -239,14 +283,43 @@ describe("auth rate limiting", () => {
     }
   });
 
+  it("prunes expired counters in one scheduled job, not inline", async () => {
+    vi.useFakeTimers();
+    const t = setup();
+    await signUp(t);
+    await statuses(4, (i) => signIn(t, `prune-${i}@example.com`, "guess"));
+    const pending = await t.run((ctx) =>
+      ctx.db.system.query("_scheduled_functions").collect(),
+    );
+    expect(
+      pending.filter(
+        (f) => f.name.includes("pruneRateLimits") && f.state.kind === "pending",
+      ),
+    ).toHaveLength(1);
+    const keys = async () =>
+      (
+        (await t.run((ctx) =>
+          ctx.runQuery(components.betterAuth.adapter.findMany, {
+            model: "rateLimit",
+            paginationOpts: { numItems: 100, cursor: null },
+          }),
+        )) as { page: { key: string }[] }
+      ).page.map((r) => r.key);
+    expect((await keys()).length).toBeGreaterThan(4);
+    // Long after every window has closed, the job removes the counters and
+    // its own marker.
+    vi.advanceTimersByTime(2 * 60 * 60 * 1000);
+    await t.finishAllScheduledFunctions(vi.runAllTimers);
+    expect(await keys()).toEqual([]);
+    expect(PRUNE_MARKER_KEY).toMatch(/prune/);
+  });
+
   it("records the best available address on the session for display", async () => {
     const t = setup();
     await signUp(t);
-    // No trusted IP: fall back to the forwarded address the app saw.
     const plain = await signIn(t, EMAIL, PASSWORD, {
       "x-forwarded-for": "198.51.100.9, 10.0.0.1",
     });
-    // Trusted IP: that wins.
     await signIn(t, EMAIL, PASSWORD, {
       "x-forwarded-for": "10.9.9.9",
       ...(await signedHeaders("203.0.113.5")),
