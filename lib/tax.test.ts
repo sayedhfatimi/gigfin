@@ -94,14 +94,24 @@ describe("estimateTax — US", () => {
     );
   });
 
-  it("states that QBI is not estimated above the threshold", () => {
-    // Before QBI: 300,000 - 14,470.43 - 14,600 = 270,929.58 > 191,950.
+  it("phases QBI out to nothing above the band (2024, $300k)", () => {
+    // Before QBI: 300,000 - 14,470.43 - 14,600 = 270,929.58, above the
+    // 191,950 + 50,000 band, so no deduction with no W-2 wages or property.
     // 55,678.50 + 35% x (270,929.58 - 243,725) = $65,200.10
     const e = estimateTax("US", 30_000_000, 2024);
     expect(e.qbiDeductionMinor).toBe(0);
     expect(e.incomeTaxMinor).toBe(6_520_010);
-    expect(e.notes.join(" ")).toMatch(/QBI deduction not estimated/);
-    expect(e.notes.join(" ")).toMatch(/\$191,950/);
+    expect(e.notes.join(" ")).toMatch(
+      /above the \$191,950 threshold .*assumes no W-2 wages or qualified property/,
+    );
+  });
+
+  it("phases QBI in across the 2024 band ($50,000 wide)", () => {
+    // $230,000: AGI 216,466.93, before QBI 201,866.93; ratio
+    // 9,916.93 / 50,000 = 0.1983; 20% x 216,466.93 x 0.8017 = $34,706.64
+    const e = estimateTax("US", 23_000_000, 2024);
+    expect(e.qbiDeductionMinor).toBe(3_470_664);
+    expect(e.incomeTaxMinor).toBe(3_316_097);
   });
 
   it("uses the requested year's own rates", () => {
@@ -118,11 +128,38 @@ describe("estimateTax — US", () => {
     expect(estimateTax("US", 4_000_000, 2025).incomeTaxMinor).toBe(181_821);
   });
 
-  it("keeps the $400 QBI minimum above the threshold from 2026", () => {
-    const e = estimateTax("US", 30_000_000, 2026);
-    expect(e.qbiDeductionMinor).toBe(40_000);
-    expect(e.notes.join(" ")).toMatch(/beyond the \$400 minimum/);
-    expect(e.notes.join(" ")).toMatch(/\$201,750/);
+  it("has no QBI cliff at the 2026 threshold", () => {
+    // $232,400: before QBI 201,748.99, just under 201,750 (full 20%).
+    // $232,500: before QBI 201,847.65, just over (ratio 0.0013).
+    const below = estimateTax("US", 23_240_000, 2026);
+    const above = estimateTax("US", 23_250_000, 2026);
+    expect(below.qbiDeductionMinor).toBe(4_034_980);
+    expect(above.qbiDeductionMinor).toBe(4_036_953);
+    expect(below.notes).toEqual([]);
+    // $100 more profit at ~32% income tax + SE + Medicare: about $22 more.
+    const jump = above.totalTaxMinor - below.totalTaxMinor;
+    expect(jump).toBe(2_245);
+    expect(jump).toBeLessThan(100 * 100 * 0.5);
+  });
+
+  it("phases QBI in across the 2026 band ($75,000 wide)", () => {
+    // $270,000: before QBI 238,845.50; ratio 37,095.50 / 75,000 = 0.4946;
+    // 20% x AGI 255,005.47 x 0.5054 = $25,769.55
+    const e = estimateTax("US", 27_000_000, 2026);
+    expect(e.qbiDeductionMinor).toBe(2_576_955);
+    expect(e.incomeTaxMinor).toBe(4_464_030);
+    expect(e.notes.join(" ")).toMatch(/assumes no W-2 wages/);
+  });
+
+  it("keeps the $400 minimum as the floor at the top of the 2026 band", () => {
+    // Near the top 20% x AGI x (1 - ratio) falls under $400; the floor holds,
+    // so leaving the band (ratio 1) changes nothing.
+    const inside = estimateTax("US", 30_840_000, 2026); // before 276,731.29
+    const outside = estimateTax("US", 30_850_000, 2026); // before 276,829.95
+    expect(inside.qbiDeductionMinor).toBe(40_000);
+    expect(outside.qbiDeductionMinor).toBe(40_000);
+    expect(outside.incomeTaxMinor).toBe(6_551_973);
+    expect(outside.totalTaxMinor - inside.totalTaxMinor).toBe(3_804);
   });
 
   it("applies the $400 minimum QBI deduction from 2026", () => {
@@ -159,10 +196,12 @@ describe("estimateTax — UK by tax year", () => {
     expect(estimateTax("UK", 3_000_000, 2024).secondaryTaxMinor).toBe(104_580);
   });
 
-  it("notes that 2023/24 Class 2 NIC is not included", () => {
-    expect(estimateTax("UK", 3_000_000, 2023).notes).toContain(
-      "Class 2 National Insurance (£3.45 a week in 2023/24) is not included.",
-    );
+  it("notes that 2023/24 Class 2 NIC is not included, from £6,725 profit", () => {
+    const note =
+      "Class 2 National Insurance (£3.45 a week in 2023/24) is not included.";
+    expect(estimateTax("UK", 3_000_000, 2023).notes).toContain(note);
+    expect(estimateTax("UK", 672_500, 2023).notes).toContain(note);
+    expect(estimateTax("UK", 672_499, 2023).notes).toEqual([]);
     expect(estimateTax("UK", 3_000_000, 2024).notes).toEqual([]);
   });
 

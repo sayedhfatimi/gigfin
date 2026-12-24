@@ -100,8 +100,9 @@ interface UkRates {
   nicBands: Band[];
   // simplified expenses flat rate for cars and goods vehicles, pence a mile
   mileageTiers: { uptoMiles: number; ratePence: number }[];
-  // caveats for this year's estimate
-  notes?: string[];
+  // Class 2 NIC, not modelled: noted when profit reaches the small profits
+  // threshold (2023/24 only; no longer payable from 2024/25)
+  class2?: { weeklyPounds: number; smallProfitsThreshold: number };
 }
 
 // Bands: basic rate on the first £37,700 of taxable income, higher rate up to
@@ -129,8 +130,8 @@ const ukMileage = (firstTierPence: number) => [
 // - Class 4 NIC: gov.uk "Rates and allowances: National Insurance
 //   contributions" — lower profits limit £12,570, upper £50,270, main rate 9%
 //   (2023/24), 6% (2024/25 to 2026/27), 2% above the upper limit; Class 2
-//   £3.45 a week in 2023/24 (not modelled, noted), no longer payable from
-//   2024/25.
+//   £3.45 a week in 2023/24 with a small profits threshold of £6,725 (not
+//   modelled, noted), no longer payable from 2024/25.
 // - Mileage: gov.uk "Simplified expenses if you're self-employed: Vehicles" —
 //   cars and goods vehicles 45p (before 6 April 2026) / 55p (2026/27) for the
 //   first 10,000 miles, 25p after.
@@ -145,9 +146,7 @@ const UK_RATES: Record<number, UkRates> = {
     ...UK_BASE,
     nicBands: ukNic(0.09),
     mileageTiers: ukMileage(45),
-    notes: [
-      "Class 2 National Insurance (£3.45 a week in 2023/24) is not included.",
-    ],
+    class2: { weeklyPounds: 3.45, smallProfitsThreshold: 6725 },
   },
   2024: { ...UK_BASE, nicBands: ukNic(0.06), mileageTiers: ukMileage(45) },
   2025: { ...UK_BASE, nicBands: ukNic(0.06), mileageTiers: ukMileage(45) },
@@ -170,7 +169,12 @@ function estimateUK(profit: number, r: UkRates) {
     secondaryLabel: "National Insurance",
     additionalMedicare: 0,
     qbiDeduction: 0,
-    notes: r.notes ?? [],
+    notes:
+      r.class2 && profit >= r.class2.smallProfitsThreshold
+        ? [
+            `Class 2 National Insurance (£${r.class2.weeklyPounds.toFixed(2)} a week in 2023/24) is not included.`,
+          ]
+        : [],
   };
 }
 
@@ -179,8 +183,10 @@ interface UsRates {
   standardDeduction: number;
   incomeBands: Band[];
   socialSecurityWageBase: number;
-  // §199A: the full 20% deduction applies at or below this taxable income
+  // §199A: the full 20% deduction applies at or below this taxable income,
+  // and the wage and property limit phases in over the next `qbiPhaseInRange`
   qbiThreshold: number;
+  qbiPhaseInRange: number;
   // §199A(i) from 2026: at least `deduction` when QBI is at least `minQbi`
   qbiMinimum?: { deduction: number; minQbi: number };
 }
@@ -200,7 +206,9 @@ const usBands = (tops: number[]): Band[] => {
 //   (2024), Rev. Proc. 2024-40 (2025, standard deduction as amended by the
 //   OBBBA per Rev. Proc. 2025-32 §3.01: $15,750), Rev. Proc. 2025-32 (2026,
 //   and the §199A(i) $400 / $1,000 minimum), Rev. Proc. 2026-35 (2027,
-//   minimum $415 / $1,030).
+//   minimum $415 / $1,030). Phase-in range = each Rev. Proc.'s "phase-in
+//   range amount" less the threshold: $50,000 (2024, 2025), $75,000 from 2026
+//   (OBBBA amendment of §199A(b)(3)(B) and (d)(3)).
 // - Social Security wage base: IRS Publication 15 (2027), Table 3 (2024–2026)
 //   and its 2027 limit of $192,300.
 const US_RATES: Record<number, UsRates> = {
@@ -209,18 +217,21 @@ const US_RATES: Record<number, UsRates> = {
     incomeBands: usBands([11600, 47150, 100525, 191950, 243725, 609350]),
     socialSecurityWageBase: 168600,
     qbiThreshold: 191950,
+    qbiPhaseInRange: 50000,
   },
   2025: {
     standardDeduction: 15750,
     incomeBands: usBands([11925, 48475, 103350, 197300, 250525, 626350]),
     socialSecurityWageBase: 176100,
     qbiThreshold: 197300,
+    qbiPhaseInRange: 50000,
   },
   2026: {
     standardDeduction: 16100,
     incomeBands: usBands([12400, 50400, 105700, 201775, 256225, 640600]),
     socialSecurityWageBase: 184500,
     qbiThreshold: 201750,
+    qbiPhaseInRange: 75000,
     qbiMinimum: { deduction: 400, minQbi: 1000 },
   },
   2027: {
@@ -228,6 +239,7 @@ const US_RATES: Record<number, UsRates> = {
     incomeBands: usBands([12800, 52025, 109125, 208325, 264550, 661375]),
     socialSecurityWageBase: 192300,
     qbiThreshold: 208300,
+    qbiPhaseInRange: 75000,
     qbiMinimum: { deduction: 415, minQbi: 1030 },
   },
 };
@@ -258,26 +270,24 @@ function estimateUS(profit: number, r: UsRates) {
     Math.max(0, seIncome - US_SE.additionalMedicareThreshold) *
     US_SE.additionalMedicareRate;
 
-  // QBI is the profit less the deductible half of SE tax; the deduction is the
-  // lesser of 20% of it and 20% of taxable income before the deduction. Above
-  // the threshold wage and property limits apply, which GigFin can't see.
+  // QBI is the profit less the deductible half of SE tax. At or below the
+  // threshold the deduction is 20% of it. Above, §199A(b)(3)(B) phases in the
+  // W-2 wage and qualified property limit over the phase-in range; GigFin
+  // can't see wages or property, so it takes both as zero, which makes the
+  // 20% shrink linearly to nothing across the band (a lower bound for most
+  // gig work, with no cliff). Either way it is capped at 20% of taxable income
+  // before the deduction, and from 2026 the §199A(i) minimum is the floor.
   const agi = Math.max(0, profit - seTax / 2);
   const beforeQbi = Math.max(0, agi - r.standardDeduction);
-  let qbiDeduction = 0;
-  if (beforeQbi <= r.qbiThreshold) {
-    qbiDeduction = 0.2 * Math.min(agi, beforeQbi);
-    if (r.qbiMinimum && agi >= r.qbiMinimum.minQbi) {
-      qbiDeduction = Math.max(qbiDeduction, r.qbiMinimum.deduction);
-    }
-  } else if (r.qbiMinimum && agi >= r.qbiMinimum.minQbi) {
-    // The §199A(i) minimum holds whatever the wage and property limits.
-    qbiDeduction = r.qbiMinimum.deduction;
+  const excess = Math.max(0, beforeQbi - r.qbiThreshold);
+  const phaseIn = Math.min(1, excess / r.qbiPhaseInRange);
+  let qbiDeduction = Math.min(0.2 * agi * (1 - phaseIn), 0.2 * beforeQbi);
+  if (r.qbiMinimum && agi >= r.qbiMinimum.minQbi) {
+    qbiDeduction = Math.max(qbiDeduction, r.qbiMinimum.deduction);
+  }
+  if (excess > 0) {
     notes.push(
-      `QBI deduction not estimated beyond the ${usd(r.qbiMinimum.deduction)} minimum: taxable income is over the ${usd(r.qbiThreshold)} threshold, where wage and property limits apply.`,
-    );
-  } else {
-    notes.push(
-      `QBI deduction not estimated: taxable income is over the ${usd(r.qbiThreshold)} threshold, where wage and property limits apply.`,
+      `QBI deduction above the ${usd(r.qbiThreshold)} threshold assumes no W-2 wages or qualified property (with them it can be larger) and phases out over ${usd(r.qbiPhaseInRange)}. A specified service business, such as consulting, phases out faster.`,
     );
   }
   const taxableIncome = Math.max(0, beforeQbi - qbiDeduction);
