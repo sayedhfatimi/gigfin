@@ -184,8 +184,15 @@ export function buildShiftRows(text: string) {
 // At most this many rows per import mutation call (R1-12).
 export const IMPORT_CHUNK_SIZE = 1000;
 
+// What an import mutation returns: a count of inserted rows, or (once the
+// backend reports skips) `{ inserted, skipped }`.
+export type ImportResponse = number | { inserted: number; skipped: number };
+
 export type ChunkedResult = {
   inserted: number;
+  // Rows the server received but didn't insert (e.g. a second open shift or
+  // trip under the at-most-one-open rule).
+  serverSkipped: number;
   // Index (into `rows`) of the first row of the chunk that failed.
   failedAt: number | undefined;
   error: unknown;
@@ -195,18 +202,27 @@ export type ChunkedResult = {
 // sent stay imported.
 export async function importInChunks<T>(
   rows: readonly T[],
-  send: (chunk: T[]) => Promise<number>,
+  send: (chunk: T[]) => Promise<ImportResponse>,
   size = IMPORT_CHUNK_SIZE,
 ): Promise<ChunkedResult> {
   let inserted = 0;
+  let serverSkipped = 0;
   for (let start = 0; start < rows.length; start += size) {
+    const chunk = rows.slice(start, start + size);
     try {
-      inserted += await send(rows.slice(start, start + size));
+      const res = await send(chunk);
+      if (typeof res === "number") {
+        inserted += res;
+        serverSkipped += Math.max(0, chunk.length - res);
+      } else {
+        inserted += res.inserted;
+        serverSkipped += res.skipped;
+      }
     } catch (error) {
-      return { inserted, failedAt: start, error };
+      return { inserted, serverSkipped, failedAt: start, error };
     }
   }
-  return { inserted, failedAt: undefined, error: undefined };
+  return { inserted, serverSkipped, failedAt: undefined, error: undefined };
 }
 
 export function formatLineList(lines: readonly number[], max = 10): string {
@@ -216,36 +232,53 @@ export function formatLineList(lines: readonly number[], max = 10): string {
 
 const rowsWord = (n: number) => (n === 1 ? "row" : "rows");
 
+// End a sentence once: keep the server's own ".", "!" or "?", else add ".".
+const sentence = (text: string) => {
+  const t = text.trim();
+  return /[.!?]$/.test(t) ? t : `${t}.`;
+};
+
+const OPEN_RULE: Record<string, string> = {
+  shift:
+    "only one shift can be open at a time, so extra open shifts are skipped",
+  mileage:
+    "only one trip can be open at a time, so extra open trips are skipped",
+};
+
 export function importSummary({
   noun,
-  sent,
   inserted,
+  serverSkipped,
   skippedLines,
   failure,
 }: {
   noun: string;
-  sent: number;
   inserted: number;
+  serverSkipped: number;
   skippedLines: readonly number[];
   failure?: { message: string; line: number };
 }): { ok: boolean; message: string } {
   const parts: string[] = [];
   if (failure) {
+    const { line } = failure;
+    parts.push(`Import stopped at line ${line}: ${sentence(failure.message)}`);
     parts.push(
-      `Import stopped: ${failure.message} ${inserted} ${noun} ${rowsWord(inserted)} ${
-        inserted === 1 ? "was" : "were"
-      } imported; rows from line ${failure.line} on were not.`,
+      inserted > 0
+        ? `The ${inserted} ${noun} ${rowsWord(inserted)} before line ${line} ${
+            inserted === 1 ? "was" : "were"
+          } already imported; to avoid duplicates, re-import only the rows from line ${line} on.`
+        : "Nothing was imported.",
     );
   } else {
     parts.push(`Imported ${inserted} ${noun} ${rowsWord(inserted)}.`);
-    const declined = sent - inserted;
-    if (declined > 0) {
-      parts.push(
-        `${declined} ${rowsWord(declined)} ${
-          declined === 1 ? "was" : "were"
-        } declined by the server.`,
-      );
-    }
+  }
+  if (serverSkipped > 0) {
+    const rule = OPEN_RULE[noun];
+    parts.push(
+      `The server skipped ${serverSkipped} ${rowsWord(serverSkipped)}${
+        rule ? ` (${rule})` : ""
+      }.`,
+    );
   }
   if (skippedLines.length > 0) {
     parts.push(

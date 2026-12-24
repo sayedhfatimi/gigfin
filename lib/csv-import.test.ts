@@ -140,9 +140,27 @@ describe("importInChunks (R1-12)", () => {
     expect(sizes).toEqual([1000, 1000, 500]);
     expect(out).toEqual({
       inserted: 2500,
+      serverSkipped: 0,
       failedAt: undefined,
       error: undefined,
     });
+  });
+
+  it("accepts a plain count: rows not inserted count as skipped by the server", async () => {
+    const out = await importInChunks(
+      [1, 2, 3],
+      async (chunk) => chunk.length - 1,
+    );
+    expect(out).toMatchObject({ inserted: 2, serverSkipped: 1 });
+  });
+
+  it("accepts { inserted, skipped } from the server", async () => {
+    const rows = Array.from({ length: 1_500 }, (_, i) => i);
+    const out = await importInChunks(rows, async (chunk) => ({
+      inserted: chunk.length - 2,
+      skipped: 2,
+    }));
+    expect(out).toMatchObject({ inserted: 1496, serverSkipped: 4 });
   });
 
   it("stops at the first failing chunk and says where", async () => {
@@ -150,9 +168,14 @@ describe("importInChunks (R1-12)", () => {
     const boom = new Error("limit");
     const out = await importInChunks(rows, async (chunk) => {
       if (chunk[0] === 1000) throw boom;
-      return chunk.length - 1; // the server skipped one row
+      return { inserted: chunk.length - 1, skipped: 1 };
     });
-    expect(out).toEqual({ inserted: 999, failedAt: 1000, error: boom });
+    expect(out).toEqual({
+      inserted: 999,
+      serverSkipped: 1,
+      failedAt: 1000,
+      error: boom,
+    });
   });
 });
 
@@ -161,8 +184,8 @@ describe("importSummary (R4-08)", () => {
     expect(
       importSummary({
         noun: "income",
-        sent: 97,
         inserted: 97,
+        serverSkipped: 0,
         skippedLines: [4, 17, 52],
       }),
     ).toEqual({
@@ -172,31 +195,75 @@ describe("importSummary (R4-08)", () => {
     });
   });
 
-  it("mentions rows the server declined", () => {
-    expect(
-      importSummary({
-        noun: "mileage",
-        sent: 10,
-        inserted: 8,
-        skippedLines: [],
-      }).message,
-    ).toBe("Imported 8 mileage rows. 2 rows were declined by the server.");
-  });
-
-  it("on failure, shows the server's message and what was kept", () => {
+  it("reports rows the server skipped, explaining the one-open rule for shifts and trips", () => {
     expect(
       importSummary({
         noun: "shift",
-        sent: 2500,
-        inserted: 1000,
+        inserted: 8,
+        serverSkipped: 2,
         skippedLines: [],
-        failure: { message: "Too many open shifts.", line: 1002 },
+      }).message,
+    ).toBe(
+      "Imported 8 shift rows. The server skipped 2 rows (only one shift can be open at a time, so extra open shifts are skipped).",
+    );
+    expect(
+      importSummary({
+        noun: "mileage",
+        inserted: 4,
+        serverSkipped: 1,
+        skippedLines: [],
+      }).message,
+    ).toBe(
+      "Imported 4 mileage rows. The server skipped 1 row (only one trip can be open at a time, so extra open trips are skipped).",
+    );
+    expect(
+      importSummary({
+        noun: "income",
+        inserted: 4,
+        serverSkipped: 1,
+        skippedLines: [],
+      }).message,
+    ).toBe("Imported 4 income rows. The server skipped 1 row.");
+  });
+
+  it("on failure, says what was already imported and where to resume", () => {
+    expect(
+      importSummary({
+        noun: "shift",
+        inserted: 1000,
+        serverSkipped: 0,
+        skippedLines: [],
+        failure: { message: "Too many rows", line: 1002 },
       }),
     ).toEqual({
       ok: false,
       message:
-        "Import stopped: Too many open shifts. 1000 shift rows were imported; rows from line 1002 on were not.",
+        "Import stopped at line 1002: Too many rows. The 1000 shift rows before line 1002 were already imported; to avoid duplicates, re-import only the rows from line 1002 on.",
     });
+  });
+
+  it("doesn't double the server's punctuation", () => {
+    const msg = importSummary({
+      noun: "income",
+      inserted: 1,
+      serverSkipped: 0,
+      skippedLines: [],
+      failure: { message: "Too many rows.", line: 5 },
+    }).message;
+    expect(msg).toContain("line 5: Too many rows. The 1 income row before");
+    expect(msg).not.toContain("..");
+  });
+
+  it("on a failure with nothing imported yet, just says where it stopped", () => {
+    expect(
+      importSummary({
+        noun: "income",
+        inserted: 0,
+        serverSkipped: 0,
+        skippedLines: [],
+        failure: { message: "Server error!", line: 2 },
+      }).message,
+    ).toBe("Import stopped at line 2: Server error! Nothing was imported.");
   });
 });
 
