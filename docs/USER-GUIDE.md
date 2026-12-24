@@ -50,8 +50,10 @@ Three things to know up front:
 3. Enter your name, email, and a password (at least 8 characters).
 4. You're taken straight to your dashboard. A blank ledger is ready to fill.
 
-> If sign-up is turned off, you'll only see **Sign in** — ask your host to create
-> your account.
+> If sign-up is turned off, you'll only see **Sign in**. Ask your host to let you
+> in: they reopen sign-up for a few minutes (`GIGFIN_DISABLE_SIGNUP=false`), you
+> sign up as above, and they lock it again. (There is no way for a host to create
+> an account on your behalf.)
 
 ### Sign in
 
@@ -59,6 +61,9 @@ Three things to know up front:
 2. If you've turned on two-factor authentication, you'll then be asked for a
    6-digit code from your authenticator app (or a backup code). See
    [Your account & security](#12-your-account--security).
+
+> Several wrong attempts in a row (three within about ten seconds) get a "Too many
+> requests" message: wait a few seconds and try again.
 
 ### Install it like an app (optional)
 
@@ -106,7 +111,7 @@ Your layout and timeframe are saved per-account and follow you across devices.
 
 ### The widgets
 
-GigFin ships 21 widgets. Two are pinned at the top; the rest you can show, hide,
+GigFin ships 22 widgets. Two are pinned at the top; the rest you can show, hide,
 and reorder.
 
 **Always at the top**
@@ -133,6 +138,8 @@ and reorder.
 **Available in Customize (hidden by default)**
 
 - **Income per mile** — earnings per business mile driven.
+- **Income per mile trend** — a line chart of earnings per business mile, per day,
+  over the timeframe (days with no miles are left as gaps).
 - **Running cost** — fuel/charging spend per mile.
 - **Driving** — total distance, trips logged, and how many vehicles you used.
 - **Hours & shifts** — total hours, number of shifts, average shift length.
@@ -431,11 +438,13 @@ sign out all others, to lock out a lost or shared device.
 
 You can change your password any time in **Settings → Security**.
 
-> **Forgot your password?** Self-service password reset requires email to be
-> configured on your GigFin instance. If your host hasn't set up email, there is
-> currently **no self-service reset** — you'll need your host to help recover the
-> account. Enabling two-factor authentication gives you backup codes (saved at
-> setup) so a lost authenticator device doesn't lock you out.
+> **Forgot your password?** GigFin has **no self-service password reset** yet, on
+> any instance: it doesn't send email. Ask your host: they can set a temporary
+> password for your account, which you then change here.
+>
+> Two-factor backup codes don't help with a forgotten password: they only replace
+> the 6-digit code from your authenticator app, so a lost phone doesn't lock you
+> out.
 
 ---
 
