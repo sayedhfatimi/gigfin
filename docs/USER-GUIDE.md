@@ -63,9 +63,9 @@ Three things to know up front:
    6-digit code from your authenticator app (or a backup code). See
    [Your account & security](#12-your-account--security).
 
-> Too many attempts get a "Too many requests" message: more than five sign-ins for
-> the same account within a minute, or more than three within ten seconds from the
-> same place. Wait a minute and try again.
+> Five wrong passwords (or two-factor codes) for the same account within a minute
+> get a "Too many requests" message: wait a minute and try again. Successful
+> sign-ins don't count.
 
 ### Install it like an app (optional)
 

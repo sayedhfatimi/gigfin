@@ -95,8 +95,7 @@ services:
       - RESEND_API_KEY=${RESEND_API_KEY:-}
       - GIGFIN_DISABLE_SIGNUP=${GIGFIN_DISABLE_SIGNUP:-}
       # Header your reverse proxy sets to the client IP (e.g. x-real-ip), used to
-      # rate-limit auth per client. Unset: a generous shared cap per endpoint
-      # (per-account limits always apply).
+      # limit sign-in failures per client. Unset: only per-account limits apply.
       - GIGFIN_CLIENT_IP_HEADER=${GIGFIN_CLIENT_IP_HEADER:-}
       - ANALYTICS_SCRIPT_URL=${ANALYTICS_SCRIPT_URL:-}
       - ANALYTICS_SITE_ID=${ANALYTICS_SITE_ID:-}

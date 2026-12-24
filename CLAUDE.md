@@ -53,7 +53,7 @@ offline). After any change to `convex/schema.ts` or a Convex function signature,
 a throwaway backend (no `.env` needed; same image tag as `docker-compose.yml`):
 
 ```
-docker run -d --name gigfin-codegen -p 3210:3210 -p 3211:3211 \
+docker run -d --name gigfin-codegen -p 127.0.0.1:3210:3210 -p 127.0.0.1:3211:3211 \
   -e CONVEX_SITE_ORIGIN=http://127.0.0.1:3211 -e DISABLE_BEACON=true \
   ghcr.io/convex/convex-backend:26984c6a3edad03fda0d181642f0eb25b1107ed2
 until curl -sf http://127.0.0.1:3210/version >/dev/null; do sleep 1; done

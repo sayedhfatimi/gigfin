@@ -132,7 +132,7 @@ can reach it; nothing outside the host needs it.
 | `SITE_URL` | ✓ | Public URL of the app. Local default works. |
 | `RESEND_API_KEY` | — | Reserved for email features that aren't built yet: setting it changes nothing today. GigFin sends no email, so no instance has password reset or verification by email. |
 | `GIGFIN_DISABLE_SIGNUP` | — | `true` locks registration to existing users (enforced at the auth layer — the sign-up endpoint is closed, not just hidden). `false` or unset reopens it; the app pushes the value to the backend on every start, and won't start if that fails. |
-| `GIGFIN_CLIENT_IP_HEADER` | — | The header your reverse proxy sets to the client's IP (e.g. `x-real-ip`), so auth endpoints are also rate-limited per client. A malformed name is ignored with a warning. See [Sign-in rate limiting](#sign-in-rate-limiting). |
+| `GIGFIN_CLIENT_IP_HEADER` | — | The header your reverse proxy sets to the client's IP (e.g. `x-real-ip`), so sign-in failures are also limited per client and session addresses are verified. A malformed name is ignored with a warning. See [Sign-in rate limiting](#sign-in-rate-limiting). |
 | `ANALYTICS_SCRIPT_URL` / `ANALYTICS_SITE_ID` | — | Privacy-friendly analytics. Omit to disable. |
 | `POSTGRES_URL` | — | External Postgres for the backend instead of the bundled SQLite volume |
 
@@ -142,22 +142,28 @@ fixed in `docker-compose.yml` and normally untouched — see the comments there.
 
 ### Sign-in rate limiting
 
-Sign-in, sign-up, password and email changes, and two-factor codes are rate-limited
-in two ways; a request over either limit gets "Too many requests":
+Endpoints that check a password or a two-factor code (sign-in, password change and
+verification, the two-factor settings that ask for your password, two-factor codes at
+sign-in) and sign-up are rate-limited. Only **failed** attempts count: a successful
+sign-in never does. Requests that name no account (no or malformed email, no session)
+count nothing and are rejected as usual. A request over a limit gets "Too many
+requests".
 
-- **Per account, always:** 5 attempts per minute for one email address (sign-in,
-  sign-up) or one user (two-factor codes, password/email change), whatever address
-  the request comes from. This is what stops password guessing, even from many IPs.
-  Someone who knows an email address can keep that one account throttled by
-  guessing at it; nobody else is affected.
-- **Per client IP:** 3 attempts per 10 seconds, but only for an IP GigFin can vouch
-  for. Requests without one share a generous cap of 100 per minute per endpoint, so
-  a normal install is never locked out; it only slows attempts sprayed across many
-  accounts. A request refused by the account limit doesn't count here.
+- **With a trusted client IP** (see below): at most 5 failures per minute for one
+  account from one IP, so someone guessing from elsewhere can't block the real user's
+  IP; a backstop of 30 failures per 15 minutes for one account across all IPs,
+  against guesses spread over many addresses (only an attacker who burns that
+  backstop can throttle the account everywhere); and at most 20 failures per minute
+  from one IP across accounts.
+- **Without one:** clients can't be told apart, so there is no shared limit at all,
+  only 5 failures per minute per account. Someone who knows an email address can
+  therefore keep that one account throttled by guessing at it; no other account is
+  affected. Setting `GIGFIN_CLIENT_IP_HEADER` shrinks this to the backstop above.
 
-Other auth endpoints allow 100 requests per 10 seconds per client (or shared, without
-a trusted IP); session checks aren't limited. The counters are atomic, so bursts of
-parallel requests don't slip past them.
+All the limits for one attempt are checked and counted together, atomically, and a
+refusal by one never uses up another's budget, so bursts of parallel requests can't
+slip past them. Other auth endpoints are limited per trusted IP only (100 requests per
+10 seconds); without a trusted IP they aren't limited, and session checks never are.
 
 GigFin only trusts a client IP it can vouch for: the app reads it from the one header
 named in `GIGFIN_CLIENT_IP_HEADER` (the last address in it, i.e. the one your proxy
@@ -173,14 +179,16 @@ variable is unset.
   overwrites or appends to, and make sure clients can reach the app only through
   the proxy (see Path B step 1: compose publishes port 3000 on every interface, and
   Docker-published ports skip ufw/firewalld); otherwise a client could send the
-  header itself and pick its own address for the per-IP limit. The per-account
-  limit holds either way.
-- **No proxy, or not set:** there is no trustworthy client address, so the per-IP
-  limit falls back to the shared cap above; the per-account limit still applies.
+  header itself and pick its own address. The per-account backstop holds either way.
+- **No proxy, or not set:** only the per-account limit applies.
 
 The backend's HTTP actions are also reachable directly (under `/http/` on the
-Convex URL); requests there carry no signed IP, so they get the shared cap and the
-per-account limit.
+Convex URL); requests there carry no signed IP, so only the per-account limit
+applies to them.
+
+The address shown for each session in **Settings → Active sessions** is the verified
+client IP when `GIGFIN_CLIENT_IP_HEADER` is configured; otherwise it is the forwarded
+address the app saw, which the client can set, so it isn't verified.
 
 ### Updating
 
