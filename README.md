@@ -77,7 +77,14 @@ first boot — there is **no second "generate key / redeploy" step**.
 
 ### Path B — Public infrastructure (Coolify example, `gigfin.me`)
 
-1. New resource → **Docker Compose (empty)** → paste this repo's `docker-compose.yml`.
+1. New resource → **Docker Compose (empty)** → paste this repo's `docker-compose.yml`,
+   then keep the app and backend ports off the host's public interfaces: change
+   `"3000:3000"` to `"127.0.0.1:3000:3000"` and `"3210:3210"` to
+   `"127.0.0.1:3210:3210"` (or delete those two `ports:` entries). Coolify's proxy
+   reaches the containers over the compose network, so the domains below still
+   work. Ports Docker publishes skip host firewalls such as ufw and firewalld (only
+   rules in the `DOCKER-USER` iptables chain apply to them), so a published 3000
+   would let anyone bypass the proxy and send their own client-IP header.
 2. Run `sh scripts/setup.sh` on any machine with Docker + openssl (it doesn't deploy
    anything — it just prints three portable secrets). Paste the three printed lines
    (`BETTER_AUTH_SECRET`, `CONVEX_INSTANCE_SECRET`, `CONVEX_SELF_HOSTED_ADMIN_KEY`)
@@ -106,8 +113,8 @@ first boot — there is **no second "generate key / redeploy" step**.
 
 | Port | Service | Published on |
 | --- | --- | --- |
-| 3000 | GigFin app | all interfaces |
-| 3210 | Convex cloud API (the browser talks to it) | all interfaces |
+| 3000 | GigFin app | all interfaces (Path B: `127.0.0.1`) |
+| 3210 | Convex cloud API (the browser talks to it) | all interfaces (Path B: `127.0.0.1`) |
 | 3211 | Convex HTTP actions (auth; the app reaches it in-network) | `127.0.0.1` only |
 | 6791 | Convex admin dashboard | `127.0.0.1` only |
 
@@ -125,7 +132,7 @@ can reach it; nothing outside the host needs it.
 | `SITE_URL` | ✓ | Public URL of the app. Local default works. |
 | `RESEND_API_KEY` | — | Reserved for email features that aren't built yet: setting it changes nothing today. GigFin sends no email, so no instance has password reset or verification by email. |
 | `GIGFIN_DISABLE_SIGNUP` | — | `true` locks registration to existing users (enforced at the auth layer — the sign-up endpoint is closed, not just hidden). `false` or unset reopens it; the app pushes the value to the backend on every start, and won't start if that fails. |
-| `GIGFIN_CLIENT_IP_HEADER` | — | The header your reverse proxy sets to the client's IP (e.g. `x-real-ip`), so sign-in is rate-limited per client. See [Sign-in rate limiting](#sign-in-rate-limiting). |
+| `GIGFIN_CLIENT_IP_HEADER` | — | The header your reverse proxy sets to the client's IP (e.g. `x-real-ip`), so auth endpoints are also rate-limited per client. A malformed name is ignored with a warning. See [Sign-in rate limiting](#sign-in-rate-limiting). |
 | `ANALYTICS_SCRIPT_URL` / `ANALYTICS_SITE_ID` | — | Privacy-friendly analytics. Omit to disable. |
 | `POSTGRES_URL` | — | External Postgres for the backend instead of the bundled SQLite volume |
 
@@ -135,12 +142,28 @@ fixed in `docker-compose.yml` and normally untouched — see the comments there.
 
 ### Sign-in rate limiting
 
-Sign-in, sign-up, password changes and two-factor codes are limited to 3 attempts per
-10 seconds per client (other auth endpoints: 100 per 10 seconds; session checks
-aren't limited); further attempts get "Too many requests". GigFin only trusts a client IP it can vouch for: the app reads it
-from the one header named in `GIGFIN_CLIENT_IP_HEADER` (the last address in it, i.e.
-the one your proxy added) and signs it for the backend, which ignores
-`X-Forwarded-For` and any unsigned value.
+Sign-in, sign-up, password and email changes, and two-factor codes are rate-limited
+in two ways; a request over either limit gets "Too many requests":
+
+- **Per account, always:** 5 attempts per minute for one email address (sign-in,
+  sign-up) or one user (two-factor codes, password/email change), whatever address
+  the request comes from. This is what stops password guessing, even from many IPs.
+  Someone who knows an email address can keep that one account throttled by
+  guessing at it; nobody else is affected.
+- **Per client IP:** 3 attempts per 10 seconds, but only for an IP GigFin can vouch
+  for. Requests without one share a generous cap of 100 per minute per endpoint, so
+  a normal install is never locked out; it only slows attempts sprayed across many
+  accounts. A request refused by the account limit doesn't count here.
+
+Other auth endpoints allow 100 requests per 10 seconds per client (or shared, without
+a trusted IP); session checks aren't limited. The counters are atomic, so bursts of
+parallel requests don't slip past them.
+
+GigFin only trusts a client IP it can vouch for: the app reads it from the one header
+named in `GIGFIN_CLIENT_IP_HEADER` (the last address in it, i.e. the one your proxy
+added) and signs it for the backend, which ignores `X-Forwarded-For` and any
+unsigned value. The app warns at start-up when `SITE_URL` isn't local and the
+variable is unset.
 
 - **Behind a reverse proxy** (Coolify, Traefik, nginx, Caddy): set
   `GIGFIN_CLIENT_IP_HEADER` to a header the proxy sets or appends to with the client's
@@ -148,15 +171,16 @@ the one your proxy added) and signs it for the backend, which ignores
   $remote_addr;`), or `x-forwarded-for` when the proxy appends to it. Behind
   Cloudflare, use `cf-connecting-ip`. Only name a header your proxy always
   overwrites or appends to, and make sure clients can reach the app only through
-  the proxy (compose publishes port 3000 on every interface: firewall it, or bind
-  it to `127.0.0.1` with an override); otherwise a client could send the header
-  itself and pick its own address.
-- **No proxy, or not set:** there is no trustworthy client address, so all clients
-  share one limit per endpoint. Brute force is still throttled, but one noisy client
-  can briefly slow everyone's sign-in.
+  the proxy (see Path B step 1: compose publishes port 3000 on every interface, and
+  Docker-published ports skip ufw/firewalld); otherwise a client could send the
+  header itself and pick its own address for the per-IP limit. The per-account
+  limit holds either way.
+- **No proxy, or not set:** there is no trustworthy client address, so the per-IP
+  limit falls back to the shared cap above; the per-account limit still applies.
 
 The backend's HTTP actions are also reachable directly (under `/http/` on the
-Convex URL); requests there carry no signed IP and share that one limit.
+Convex URL); requests there carry no signed IP, so they get the shared cap and the
+per-account limit.
 
 ### Updating
 
@@ -192,7 +216,9 @@ your income, expenses, mileage, vehicles and charging vendors are imported into
 your account. Money is converted to integer minor units automatically.
 
 Operators who prefer the command line can use `scripts/migrate-sqlite.ts` instead.
-It reads the v1 file and imports it with
+(This applies from the release that makes `migrate:importForUser` an internal
+function; earlier releases also needed a `MIGRATION_SECRET`.) It reads the v1 file
+and imports it with
 `bunx convex run migrate:importForUser`, authorised by the backend admin key alone
 (no extra secret). Create the account first, find its id (see
 [Operator tasks](#operator-tasks)), then, with `CONVEX_SELF_HOSTED_URL` and
@@ -239,17 +265,23 @@ at sign-in. Set a temporary password for them instead and ask them to change it 
 **Settings → Security** once signed in:
 
 ```bash
-# 1. Hash the temporary password
-bun -e 'import { hashPassword } from "better-auth/crypto"; console.log(await hashPassword(process.argv[1]))' 'a-temporary-password'
-# 2. Store it (paste the user's _id and the hash)
+USER_ID='<the _id from above>'
+# 1. Type the temporary password (not echoed, kept out of shell history) and hash it
+printf 'Temporary password: '; stty -echo; read -r PW; stty echo; echo
+HASH=$(PW="$PW" bun -e 'import { hashPassword } from "better-auth/crypto"; console.log(await hashPassword(process.env.PW))')
+unset PW
+# 2. Store it
 bunx convex run --component betterAuth adapter:updateOne \
-  '{"input":{"model":"account","where":[{"field":"userId","value":"<_id>"},{"field":"providerId","value":"credential"}],"update":{"password":"<hash>"}}}'
+  "{\"input\":{\"model\":\"account\",\"where\":[{\"field\":\"userId\",\"value\":\"$USER_ID\"},{\"field\":\"providerId\",\"value\":\"credential\"}],\"update\":{\"password\":\"$HASH\"}}}"
 ```
 
 **Let someone in while sign-up is locked.** There is no operator "create user"
-command: set `GIGFIN_DISABLE_SIGNUP=false` (or remove it) and restart the app, let
-them sign up, then set it back to `true` and restart again. Anyone who reaches the
-sign-up page in that window can register, so keep it short.
+command: set `GIGFIN_DISABLE_SIGNUP=false` (or remove it) and recreate the app
+container so it reads the new value (`docker compose up -d gigfin`, or **Redeploy**
+in Coolify), let them sign up, then set it back to `true` and recreate it again.
+`docker compose restart` is not enough: it keeps the old environment, so sign-up
+would silently stay open. Anyone who reaches the sign-up page in that window can
+register, so keep it short.
 
 ## Backup & restore
 

@@ -49,26 +49,38 @@ All four (lint, typecheck, test, build) must be green before a release.
 ### Regenerating Convex types
 
 Codegen needs a running backend (there is no always-on dev deployment — it fails
-offline). After any change to `convex/schema.ts` or a Convex function signature:
+offline). After any change to `convex/schema.ts` or a Convex function signature, use
+a throwaway backend (no `.env` needed; same image tag as `docker-compose.yml`):
 
-1. Start only the self-hosted Convex backend from the compose stack:
-   `docker compose up -d convex`
-   Wait until healthy: `docker compose ps` shows `convex` healthy, or
-   `curl -f http://127.0.0.1:3210/version` succeeds.
-2. Push functions + regenerate `convex/_generated`:
-   `bunx convex dev --once`
-   This reads `CONVEX_SELF_HOSTED_URL` (http://127.0.0.1:3210) and
-   `CONVEX_SELF_HOSTED_ADMIN_KEY` from `.env.local`.
-3. Commit the regenerated `convex/_generated/*` alongside the change.
+```
+docker run -d --name gigfin-codegen -p 3210:3210 -p 3211:3211 \
+  -e CONVEX_SITE_ORIGIN=http://127.0.0.1:3211 -e DISABLE_BEACON=true \
+  ghcr.io/convex/convex-backend:26984c6a3edad03fda0d181642f0eb25b1107ed2
+until curl -sf http://127.0.0.1:3210/version >/dev/null; do sleep 1; done
+KEY=$(docker exec gigfin-codegen ./generate_admin_key.sh | tail -1)
+CI=1 CONVEX_SELF_HOSTED_URL=http://127.0.0.1:3210 \
+  CONVEX_SELF_HOSTED_ADMIN_KEY="$KEY" bunx convex dev --once
+docker rm -f gigfin-codegen
+```
 
-If `bunx convex dev --once` fails with `BadAdminKey` (the committed
-`CONVEX_SELF_HOSTED_ADMIN_KEY` doesn't match a locally-booted instance whose
-`INSTANCE_SECRET` was never set), mint a matching key from the running container
-and use it just for the codegen run — do NOT hand-edit the generated files:
+Then commit the regenerated `convex/_generated/*` alongside the change. The key is
+minted by the container itself, so it always matches (no `BadAdminKey`); the
+auth config needs `CONVEX_SITE_ORIGIN` set, or the push fails with
+`InvalidAuthConfig`. `CI=1`
+keeps the Convex CLI's crash reporter off. `convex dev` may rewrite the
+`NEXT_PUBLIC_CONVEX_*` lines of an existing `.env.local`; check them afterwards.
+
+Using the compose stack instead: `docker compose up -d convex` refuses to start
+until `.env` holds the three required secrets, so run `sh scripts/setup.sh` first
+(it writes `.env` with an admin key that matches its pinned instance secret), then
+run `bunx convex dev --once` with that key in `.env.local`. If it fails with
+`BadAdminKey` (the `gigfin-convex-data` volume was initialised with a different
+`INSTANCE_SECRET`), mint a key from the running container and use it just for the
+codegen run — do NOT hand-edit the generated files:
 
 ```
 KEY=$(docker compose exec -T convex ./generate_admin_key.sh | tail -1)
-CONVEX_SELF_HOSTED_URL=http://127.0.0.1:3210 \
+CI=1 CONVEX_SELF_HOSTED_URL=http://127.0.0.1:3210 \
   CONVEX_SELF_HOSTED_ADMIN_KEY="$KEY" bunx convex dev --once
 ```
 
