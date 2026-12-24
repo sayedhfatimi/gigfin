@@ -332,6 +332,40 @@ describe("money and date contracts on every write path", () => {
     expect((await t.run((ctx) => ctx.db.get(id)))?.unitRateMinor).toBe(8);
   });
 
+  it("a Zod failure reaches the client as a readable INVALID_INPUT message", async () => {
+    const { as } = setup();
+    const c = as(U);
+    expect(
+      await expectInvalidArgs(
+        c.mutation(api.vehicles.add, {
+          label: "  ",
+          vehicleType: "EV",
+          isDefault: false,
+        }),
+      ),
+    ).toBe("Label: Enter a label.");
+    expect(
+      await expectInvalidArgs(
+        c.mutation(api.odometers.add, {
+          date: "1969-12-31",
+          startReading: 1,
+          endReading: 2,
+        }),
+      ),
+    ).toBe(
+      "Date: Expected a real calendar date (YYYY-MM-DD) between 1970 and 2100.",
+    );
+    expect(
+      await expectInvalidArgs(
+        c.mutation(api.expenses.add, {
+          expenseType: "parking",
+          amountMinor: 12.5,
+          date: "2026-01-01",
+        }),
+      ),
+    ).toBe("Amount: Amounts are whole minor units (pence/cents).");
+  });
+
   it("valid writes still succeed", async () => {
     const { t, as } = setup();
     const c = as(U);

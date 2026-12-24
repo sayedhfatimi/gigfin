@@ -50,11 +50,20 @@ export async function expectCode(promise: Promise<unknown>, code: string) {
   expect((err as ConvexError<{ code: string }>).data.code).toBe(code);
 }
 
-// Assert a promise rejects because the Zod argument contract refused it.
-export async function expectInvalidArgs(promise: Promise<unknown>) {
+// Assert a promise rejects because an argument contract refused it: an
+// INVALID_INPUT app error with a readable message (Zod failures included).
+// Returns the message.
+export async function expectInvalidArgs(
+  promise: Promise<unknown>,
+): Promise<string> {
   const err = await promise.then(
     () => null,
     (e: unknown) => e,
   );
-  expect(err, "expected the call to be rejected").toBeInstanceOf(Error);
+  expect(err, "expected an INVALID_INPUT error").toBeInstanceOf(ConvexError);
+  const data = (err as ConvexError<{ code: string; message: string }>).data;
+  expect(data.code).toBe("INVALID_INPUT");
+  expect(typeof data.message).toBe("string");
+  expect(data.message.length).toBeGreaterThan(0);
+  return data.message;
 }
