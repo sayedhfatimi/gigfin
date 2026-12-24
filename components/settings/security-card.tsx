@@ -45,7 +45,8 @@ export function SecurityCard() {
   // Offer a 2FA action only once the session has resolved: while it loads,
   // twoFactorEnabled reads false and Enable would replace an existing secret
   // (R4-02).
-  const action = twoFactorAction(authClient.useSession());
+  const session = authClient.useSession();
+  const action = twoFactorAction(session);
 
   return (
     <Card>
@@ -68,12 +69,14 @@ export function SecurityCard() {
           subtitle={
             action === "loading"
               ? "Checking…"
-              : action === "disable"
-                ? "Enabled — an authenticator code is required at sign-in."
-                : "Add a TOTP authenticator app for extra security."
+              : action === "error"
+                ? "Couldn't load your account's 2FA status."
+                : action === "disable"
+                  ? "Enabled — an authenticator code is required at sign-in."
+                  : "Add a TOTP authenticator app for extra security."
           }
           badge={
-            action === "loading"
+            action === "loading" || action === "error"
               ? undefined
               : action === "disable"
                 ? "On"
@@ -82,6 +85,18 @@ export function SecurityCard() {
           action={
             action === "loading" ? (
               <Skeleton className="h-7 w-16" />
+            ) : action === "error" ? (
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => {
+                  session.refetch().catch(() => {
+                    toast.error("Still couldn't load your account. Try again.");
+                  });
+                }}
+              >
+                Retry
+              </Button>
             ) : (
               <div className="flex items-center gap-2">
                 {action === "disable" && <BackupCodesDialog />}
