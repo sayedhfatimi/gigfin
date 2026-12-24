@@ -35,7 +35,7 @@ export default function RootLayout({
     <html lang="en" suppressHydrationWarning>
       <body className="min-h-dvh antialiased">
         <Providers convexUrl={convexUrl}>{children}</Providers>
-        {/* Privacy-friendly analytics (Rybbit / Plausible / Umami) — only when
+        {/* Privacy-friendly analytics (operator-supplied script) — only when
             both env vars are set. Off by default (air-gap friendly). */}
         {serverFeatures.analytics && (
           <Script
