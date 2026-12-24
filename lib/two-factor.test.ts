@@ -11,9 +11,9 @@ describe("twoFactorAction (R4-02)", () => {
     // useSession() reports no data while pending: the card used to read that
     // as "2FA off" and offer Enable, which replaces an existing secret.
     expect(twoFactorAction({ isPending: true, data: null })).toBe("loading");
-    expect(
-      twoFactorAction({ isPending: true, data: null, error: null }),
-    ).toBe("loading");
+    expect(twoFactorAction({ isPending: true, data: null, error: null })).toBe(
+      "loading",
+    );
   });
 
   it("reports an error, not endless loading, when the session didn't load", () => {
