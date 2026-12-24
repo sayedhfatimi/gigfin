@@ -51,9 +51,10 @@ Three things to know up front:
 4. You're taken straight to your dashboard. A blank ledger is ready to fill.
 
 > If sign-up is turned off, you'll only see **Sign in**. Ask your host to let you
-> in: they reopen sign-up for a few minutes (`GIGFIN_DISABLE_SIGNUP=false`), you
-> sign up as above, and they lock it again. (There is no way for a host to create
-> an account on your behalf.)
+> in: they reopen sign-up for a few minutes (set `GIGFIN_DISABLE_SIGNUP=false` and
+> recreate the app with `docker compose up -d gigfin` or a redeploy; a plain
+> restart keeps the old setting), you sign up as above, and they lock it again the
+> same way. (There is no way for a host to create an account on your behalf.)
 
 ### Sign in
 
@@ -62,8 +63,9 @@ Three things to know up front:
    6-digit code from your authenticator app (or a backup code). See
    [Your account & security](#12-your-account--security).
 
-> Several wrong attempts in a row (three within about ten seconds) get a "Too many
-> requests" message: wait a few seconds and try again.
+> Too many attempts get a "Too many requests" message: more than five sign-ins for
+> the same account within a minute, or more than three within ten seconds from the
+> same place. Wait a minute and try again.
 
 ### Install it like an app (optional)
 
