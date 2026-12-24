@@ -233,12 +233,59 @@ describe("R1-04: month-end schedules keep their anchor day", () => {
       });
     });
     await as(A).mutation(api.recurringIncome.materializeMine, {});
-    // No anchor: clamps from the previous due date, as before.
+    // No anchor: it is taken from the current due date (the 28th here).
     expect(await incomeDates(t, A)).toEqual([
       "2026-02-28",
       "2026-03-28",
       "2026-04-28",
     ]);
+  });
+});
+
+describe("R1-04: templates stored before anchors get one", () => {
+  it("is anchored from its nextDueDate when first materialised", async () => {
+    const { t, as } = setup();
+    vi.setSystemTime(new Date("2026-05-31T12:00:00Z"));
+    const id = await t.run((ctx) =>
+      ctx.db.insert("recurringExpenses", {
+        userId: A,
+        expenseType: "insurance",
+        amountMinor: 100,
+        cadence: "monthly",
+        nextDueDate: "2026-01-31",
+        active: true,
+        createdAt: 0,
+        updatedAt: 0,
+      }),
+    );
+    await as(A).mutation(api.recurring.materializeMine, {});
+    await drain(t);
+    expect(await expenseDates(t, A)).toEqual([
+      "2026-01-31",
+      "2026-02-28",
+      "2026-03-31",
+      "2026-04-30",
+      "2026-05-31",
+    ]);
+    expect((await t.run((ctx) => ctx.db.get(id)))?.anchorDay).toBe(31);
+  });
+
+  it("is anchored when paused or resumed", async () => {
+    const { t, as } = setup();
+    const id = await t.run((ctx) =>
+      ctx.db.insert("recurringIncome", {
+        userId: A,
+        platform: "Retainer",
+        amountMinor: 100,
+        cadence: "monthly",
+        nextDueDate: "2027-01-30",
+        active: true,
+        createdAt: 0,
+        updatedAt: 0,
+      }),
+    );
+    await as(A).mutation(api.recurringIncome.setActive, { id, active: false });
+    expect((await t.run((ctx) => ctx.db.get(id)))?.anchorDay).toBe(30);
   });
 });
 
