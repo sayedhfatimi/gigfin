@@ -1,6 +1,7 @@
 "use client";
 
 import { Settings2 } from "lucide-react";
+import { ConfirmDialog } from "@/components/confirm-dialog";
 import { SelectField } from "@/components/select-field";
 import { Button } from "@/components/ui/button";
 import { useTimeframe } from "@/lib/contexts/timeframe-context";
@@ -15,11 +16,13 @@ export function DashboardHeader({
   isCustomizing,
   onCustomize,
   onDone,
+  onCancel,
   onReset,
 }: {
   isCustomizing: boolean;
   onCustomize: () => void;
   onDone: () => void;
+  onCancel: () => void;
   onReset: () => void;
 }) {
   const { timeframe, setTimeframe } = useTimeframe();
@@ -43,8 +46,15 @@ export function DashboardHeader({
         />
         {isCustomizing ? (
           <>
-            <Button variant="ghost" onClick={onReset}>
-              Reset
+            <ConfirmDialog
+              title="Reset the dashboard?"
+              description="Widget order and visibility go back to the defaults. Your timeframe is kept."
+              confirmLabel="Reset"
+              onConfirm={onReset}
+              trigger={<Button variant="ghost">Reset</Button>}
+            />
+            <Button variant="outline" onClick={onCancel}>
+              Cancel
             </Button>
             <Button onClick={onDone}>Done</Button>
           </>

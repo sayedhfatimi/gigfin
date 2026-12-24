@@ -4,19 +4,26 @@ import {
   closestCenter,
   DndContext,
   DragOverlay,
+  KeyboardSensor,
   PointerSensor,
   TouchSensor,
   useSensor,
   useSensors,
 } from "@dnd-kit/core";
 import { restrictToWindowEdges } from "@dnd-kit/modifiers";
-import { rectSortingStrategy, SortableContext } from "@dnd-kit/sortable";
+import {
+  rectSortingStrategy,
+  SortableContext,
+  sortableKeyboardCoordinates,
+} from "@dnd-kit/sortable";
 import { useMutation } from "convex/react";
 import { Eye } from "lucide-react";
 import { useCallback } from "react";
+import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { api } from "@/convex/_generated/api";
+import { userMessage } from "@/lib/errors";
 import { useDashboardData } from "@/lib/hooks/use-dashboard-data";
 import { DashboardHeader } from "./dashboard-header";
 import { PinnedWidget } from "./pinned-widget";
@@ -24,14 +31,20 @@ import { SortableWidget } from "./sortable-widget";
 import { useWidgetConfig } from "./use-widget-config";
 import { WIDGETS } from "./widget-registry";
 
-type SavedLayout = { order?: string[]; hidden?: string[] } | null;
+type SavedLayout = {
+  order?: string[];
+  hidden?: string[];
+  timeframe?: string;
+} | null;
 
 export function WidgetGrid({ saved }: { saved: SavedLayout }) {
   const data = useDashboardData();
   const save = useMutation(api.dashboardLayout.save);
   const persist = useCallback(
     (order: string[], hidden: string[]) => {
-      void save({ order, hidden });
+      save({ order, hidden }).catch((err) =>
+        toast.error(userMessage(err, "Couldn't save your dashboard layout")),
+      );
     },
     [save],
   );
@@ -41,6 +54,10 @@ export function WidgetGrid({ saved }: { saved: SavedLayout }) {
     useSensor(PointerSensor, { activationConstraint: { distance: 6 } }),
     useSensor(TouchSensor, {
       activationConstraint: { delay: 200, tolerance: 8 },
+    }),
+    // Space/Enter on a drag handle picks the widget up; arrow keys move it.
+    useSensor(KeyboardSensor, {
+      coordinateGetter: sortableKeyboardCoordinates,
     }),
   );
 
@@ -69,6 +86,7 @@ export function WidgetGrid({ saved }: { saved: SavedLayout }) {
         isCustomizing={cfg.isCustomizing}
         onCustomize={cfg.startCustomizing}
         onDone={cfg.finishCustomizing}
+        onCancel={cfg.cancelCustomizing}
         onReset={cfg.reset}
       />
 
