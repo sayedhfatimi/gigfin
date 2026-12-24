@@ -3,21 +3,26 @@ import { z } from "zod";
 // Shared building blocks for every input contract (R1-09). Used by the Convex
 // mutation args (via the Zod function builders) and, later, the client forms.
 
-// True for a real calendar date written as YYYY-MM-DD (so 2026-02-31 and
-// 2026-13-01 are refused, 2024-02-29 is accepted).
+// Years a ledger date may fall in.
+export const MIN_YEAR = 1970;
+export const MAX_YEAR = 2100;
+
+// True for a real calendar date written as YYYY-MM-DD in 1970-2100 (so
+// 2026-02-31, 2026-13-01 and 0001-01-01 are refused, 2024-02-29 is accepted).
 export function isIsoDate(value: string): boolean {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
   const [y, m, d] = value.split("-").map(Number);
-  if (y < 1 || m < 1 || m > 12 || d < 1) return false;
+  if (y < MIN_YEAR || y > MAX_YEAR || m < 1 || m > 12 || d < 1) return false;
   const dt = new Date(Date.UTC(y, m - 1, d));
-  // Date.UTC maps years 0-99 to 1900-1999; setUTCFullYear keeps the real year.
-  dt.setUTCFullYear(y);
   return dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d;
 }
 
 export const isoDate = z
   .string()
-  .refine(isIsoDate, "Expected a real calendar date (YYYY-MM-DD)");
+  .refine(
+    isIsoDate,
+    `Expected a real calendar date (YYYY-MM-DD) between ${MIN_YEAR} and ${MAX_YEAR}`,
+  );
 
 // Integer non-negative minor units (pence/cents).
 export const minorUnits = z

@@ -17,7 +17,12 @@ import {
   setTemplateActive,
 } from "./lib/materialize";
 import { requireOwner } from "./lib/owner";
-import { FANOUT_PAGE, resolveToday, utcToday } from "./lib/recurring";
+import {
+  assertRecentDueDate,
+  FANOUT_PAGE,
+  resolveToday,
+  utcToday,
+} from "./lib/recurring";
 
 const fields = {
   ...recurringExpenseFields,
@@ -61,6 +66,7 @@ export const add = authedMutation({
       requireOwner(ctx.userId, await ctx.db.get(args.vehicleId));
     }
     const today = resolveToday(clientToday);
+    assertRecentDueDate(args.nextDueDate, today);
     const id = await ctx.db.insert("recurringExpenses", {
       userId: ctx.userId,
       ...args,

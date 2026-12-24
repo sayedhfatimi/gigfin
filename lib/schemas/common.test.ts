@@ -4,12 +4,18 @@ import { odometerImportRowSchema } from "./odometer";
 import { shiftDuration } from "./shift";
 
 describe("isIsoDate", () => {
-  it.each(["2026-01-01", "2024-02-29", "2026-12-31", "0001-01-01"])(
-    "accepts %s",
-    (d) => expect(isIsoDate(d)).toBe(true),
-  );
+  it.each([
+    "2026-01-01",
+    "2024-02-29",
+    "2026-12-31",
+    "1970-01-01",
+    "2100-12-31",
+  ])("accepts %s", (d) => expect(isIsoDate(d)).toBe(true));
   it.each([
     "2026-02-29",
+    "1969-12-31",
+    "2101-01-01",
+    "0001-01-01",
     "2026-02-31",
     "2026-04-31",
     "2026-13-01",
