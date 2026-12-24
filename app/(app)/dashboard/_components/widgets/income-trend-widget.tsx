@@ -7,7 +7,7 @@ import {
   ChartTooltip,
   ChartTooltipContent,
 } from "@/components/ui/chart";
-import { incomePerDayMinor } from "@/lib/daily";
+import { dailyIncomeSeries } from "@/lib/daily";
 import { timeframeLabel } from "@/lib/dates";
 import { formatDate } from "@/lib/format";
 import { WidgetCard } from "../widget-card";
@@ -17,11 +17,20 @@ const config = {
   income: { label: "Income", color: "var(--chart-1)" },
 } satisfies ChartConfig;
 
-// Daily income over the active timeframe. Global.
+// Daily income over the active timeframe, days without income at zero. All
+// time starts at the first income rather than the timeframe's open start.
+// Global.
 export function IncomeTrendWidget({ data }: WidgetProps) {
-  const chartData = [...incomePerDayMinor(data.scoped.income).entries()]
-    .sort((a, b) => (a[0] < b[0] ? -1 : 1))
-    .map(([date, minor]) => ({ label: formatDate(date), income: minor / 100 }));
+  const first = data.scoped.income.reduce<string | null>(
+    (min, r) => (min === null || r.date < min ? r.date : min),
+    null,
+  );
+  const start =
+    data.timeframe === "all" && first !== null ? first : data.range.start;
+  const chartData = dailyIncomeSeries(data.scoped.income, {
+    start,
+    end: data.range.end,
+  }).map((d) => ({ label: formatDate(d.date), income: d.incomeMinor / 100 }));
 
   return (
     <WidgetCard title="Income trend" caption={timeframeLabel(data.timeframe)}>

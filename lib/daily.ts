@@ -4,6 +4,7 @@
 // miles via `toMiles` where a mile-based figure is needed). Cross-domain, so it
 // lives here rather than in the single-table aggregation modules.
 
+import { addDaysISO, type DateRange } from "./dates";
 import { type ExpenseRow, sumExpenseMinor } from "./expenses-agg";
 import { type IncomeRow, sumIncomeMinor } from "./income";
 import {
@@ -59,6 +60,25 @@ export function expensePerDayMinor(
     rows as readonly (ExpenseRow & { date: string })[],
     (r) => r.amountMinor,
   );
+}
+
+// Income per day for every day of `range`, oldest first, days without income
+// as 0 so a chart shows days off instead of joining the days around them.
+// Empty when the range holds no income. The caller bounds the range (an
+// all-time range should start at the first income, not at year 0).
+export function dailyIncomeSeries(
+  rows: readonly IncomeRow[],
+  range: DateRange,
+): { date: string; incomeMinor: number }[] {
+  const byDay = incomePerDayMinor(
+    rows.filter((r) => r.date >= range.start && r.date <= range.end),
+  );
+  if (byDay.size === 0) return [];
+  const series: { date: string; incomeMinor: number }[] = [];
+  for (let d = range.start; d <= range.end; d = addDaysISO(d, 1)) {
+    series.push({ date: d, incomeMinor: byDay.get(d) ?? 0 });
+  }
+  return series;
 }
 
 // Per-day distance in the user's odometer unit; open readings contribute 0.

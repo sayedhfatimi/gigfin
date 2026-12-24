@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   buildOverviewDays,
+  dailyIncomeSeries,
   distancePerDay,
   expensePerDayMinor,
   groupByDay,
@@ -128,5 +129,48 @@ describe("buildOverviewDays", () => {
 
   it("is empty for no data", () => {
     expect(buildOverviewDays([], [], [], [])).toEqual([]);
+  });
+});
+
+describe("dailyIncomeSeries", () => {
+  const rows: IncomeRow[] = [
+    { platform: "Flex", amountMinor: 6000, date: "2026-06-12" },
+    { platform: "Flex", amountMinor: 4000, date: "2026-06-12" },
+    { platform: "Uber", amountMinor: 2000, date: "2026-06-09" },
+  ];
+
+  it("plots every day in the range, days off as zero", () => {
+    // "This week" (Mon 8 June) on Sat 13 June.
+    const series = dailyIncomeSeries(rows, {
+      start: "2026-06-08",
+      end: "2026-06-13",
+    });
+    expect(series).toEqual([
+      { date: "2026-06-08", incomeMinor: 0 },
+      { date: "2026-06-09", incomeMinor: 2000 },
+      { date: "2026-06-10", incomeMinor: 0 },
+      { date: "2026-06-11", incomeMinor: 0 },
+      { date: "2026-06-12", incomeMinor: 10000 },
+      { date: "2026-06-13", incomeMinor: 0 },
+    ]);
+  });
+
+  it("returns one entry per day of the range, in order", () => {
+    const series = dailyIncomeSeries(rows, {
+      start: "2026-05-30",
+      end: "2026-06-12",
+    });
+    expect(series).toHaveLength(14);
+    expect(series[0]).toEqual({ date: "2026-05-30", incomeMinor: 0 });
+    expect(series[13]).toEqual({ date: "2026-06-12", incomeMinor: 10000 });
+  });
+
+  it("ignores rows outside the range and is empty without income", () => {
+    expect(
+      dailyIncomeSeries(rows, { start: "2026-06-10", end: "2026-06-11" }),
+    ).toEqual([]);
+    expect(
+      dailyIncomeSeries([], { start: "2026-06-01", end: "2026-06-30" }),
+    ).toEqual([]);
   });
 });
