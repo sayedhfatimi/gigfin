@@ -369,7 +369,9 @@ What the estimate covers:
   shrinks gradually to nothing (to the minimum deduction from 2026) across the
   phase-in range, assuming you pay no W-2 wages and hold no qualified business
   property; with them your real deduction can be larger, and the card says so.
-  State taxes are not included.
+  For a specified service business, such as consulting, the real deduction
+  phases out faster, so above the threshold the estimate can overstate the
+  deduction and understate your tax. State taxes are not included.
 
 GigFin keeps each year's rates. When it has no rates yet for the year you're
 looking at (for example a new tax year), it uses the nearest year it has and the
