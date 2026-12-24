@@ -196,9 +196,10 @@ describe("estimateTax — UK by tax year", () => {
     expect(estimateTax("UK", 3_000_000, 2024).secondaryTaxMinor).toBe(104_580);
   });
 
-  it("notes 2023/24 Class 2 NIC only above the £12,570 lower profits limit", () => {
-    // Profits from the small profits threshold up to and including the lower
-    // profits limit were treated as paid (SSCBA 1992 s11(5A)); none was due.
+  it("notes 2023/24 Class 2 NIC only above the £12,570 lower profits threshold", () => {
+    // Profits from the small profits threshold up to and including the Class 2
+    // lower profits threshold (£12,570 for 2023/24, SI 2023/236 reg. 3(b))
+    // were treated as paid (SSCBA 1992 s11(5A)); none was due.
     const note =
       "Class 2 National Insurance (£3.45 a week in 2023/24) is not included.";
     expect(estimateTax("UK", 3_000_000, 2023).notes).toContain(note);
