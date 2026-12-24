@@ -71,12 +71,17 @@ export default function ReportsPage() {
           </p>
         </div>
         <div className="flex items-end gap-2">
-          <SelectField
-            className="w-28"
-            value={year}
-            onValueChange={setPicked}
-            options={yearOptions}
-          />
+          {/* The jurisdiction decides what the years mean, so wait for it. */}
+          {profile === undefined ? (
+            <Skeleton className="h-9 w-28" />
+          ) : (
+            <SelectField
+              className="w-28"
+              value={year}
+              onValueChange={setPicked}
+              options={yearOptions}
+            />
+          )}
           <Button onClick={() => window.print()}>
             <Printer className="size-4" />
             Print / PDF

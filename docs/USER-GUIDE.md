@@ -357,9 +357,9 @@ What the estimate covers:
   qualified business income (QBI) deduction, self-employment tax (none when your
   net earnings are under $400), and the 0.9% Additional Medicare tax on
   self-employment income over $200,000. When your taxable income is above the
-  QBI threshold, the QBI deduction is not estimated (its wage and property
-  limits need figures GigFin doesn't have) and the card says so. State taxes
-  are not included.
+  QBI threshold, the QBI deduction is not estimated beyond the minimum
+  deduction that applies from 2026 (its wage and property limits need figures
+  GigFin doesn't have) and the card says so. State taxes are not included.
 
 GigFin keeps each year's rates. When it has no rates yet for the year you're
 looking at (for example a new tax year), it uses the nearest year it has and the

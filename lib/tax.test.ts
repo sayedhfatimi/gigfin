@@ -118,6 +118,13 @@ describe("estimateTax — US", () => {
     expect(estimateTax("US", 4_000_000, 2025).incomeTaxMinor).toBe(181_821);
   });
 
+  it("keeps the $400 QBI minimum above the threshold from 2026", () => {
+    const e = estimateTax("US", 30_000_000, 2026);
+    expect(e.qbiDeductionMinor).toBe(40_000);
+    expect(e.notes.join(" ")).toMatch(/beyond the \$400 minimum/);
+    expect(e.notes.join(" ")).toMatch(/\$201,750/);
+  });
+
   it("applies the $400 minimum QBI deduction from 2026", () => {
     // $18,000 in 2026: SE 2,543.32; AGI 16,728.34; before QBI 628.34;
     // 20% = 125.67 < 400 and QBI >= 1,000, so 400; taxable 228.34 → $22.83
@@ -150,6 +157,13 @@ describe("estimateTax — UK by tax year", () => {
     // £30,000: 17,430 above the lower profits limit
     expect(estimateTax("UK", 3_000_000, 2023).secondaryTaxMinor).toBe(156_870);
     expect(estimateTax("UK", 3_000_000, 2024).secondaryTaxMinor).toBe(104_580);
+  });
+
+  it("notes that 2023/24 Class 2 NIC is not included", () => {
+    expect(estimateTax("UK", 3_000_000, 2023).notes).toContain(
+      "Class 2 National Insurance (£3.45 a week in 2023/24) is not included.",
+    );
+    expect(estimateTax("UK", 3_000_000, 2024).notes).toEqual([]);
   });
 
   it("notes when a UK tax year has no table", () => {
@@ -290,6 +304,21 @@ describe("computeTaxableProfit", () => {
     expect(bd.mileageAllowanceMinor).toBe(76_000);
     expect(bd.vehicleMethod).toBe("mileage");
     expect(bd.mileageNotes).toHaveLength(1);
+  });
+
+  it("counts negative distances as no miles, as the allowance does", () => {
+    const bd = computeTaxableProfit({
+      jurisdiction: "UK",
+      taxYear: 2026,
+      incomeMinor: 0,
+      byCategory: [],
+      miles: [
+        { date: "2026-05-01", miles: 100 },
+        { date: "2026-05-02", miles: -40 },
+      ],
+    });
+    expect(bd.businessMiles).toBe(100);
+    expect(bd.mileageAllowanceMinor).toBe(5_500);
   });
 
   it("never returns a negative taxable profit", () => {
