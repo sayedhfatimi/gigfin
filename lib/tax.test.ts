@@ -32,6 +32,20 @@ describe("estimateTax — UK", () => {
     expect(e.secondaryTaxMinor).toBe(245_660);
   });
 
+  it("starts the 45% band at £125,140 of taxable income (£150k profit)", () => {
+    // No allowance left: 37,700@20% + 87,440@40% + 24,860@45%
+    // = 7,540 + 34,976 + 11,187 = £53,703
+    const e = estimateTax("UK", 15_000_000);
+    expect(e.incomeTaxMinor).toBe(5_370_300);
+  });
+
+  it("keeps tapered-allowance income in the 40% band (£120k profit)", () => {
+    // Allowance 12,570 - (20,000 / 2) = 2,570; taxable 117,430:
+    // 37,700@20% + 79,730@40% = 7,540 + 31,892 = £39,432
+    const e = estimateTax("UK", 12_000_000);
+    expect(e.incomeTaxMinor).toBe(3_943_200);
+  });
+
   it("never reports a negative effective rate at zero profit", () => {
     const e = estimateTax("UK", 0);
     expect(e.totalTaxMinor).toBe(0);
