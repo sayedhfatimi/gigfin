@@ -248,16 +248,18 @@ describe("R1-08: receipts.attach only takes the caller's own fresh upload", () =
   it("two uploads in flight attach in either order", async () => {
     const { t, as } = setup();
     vi.useFakeTimers();
+    // Move forward only: convex-test keeps _creationTime monotonic.
+    const t0 = Date.now() + 60_000;
     try {
       const e1 = await addExpense(as, A);
       const e2 = await addExpense(as, A);
-      vi.setSystemTime(1_000_000);
+      vi.setSystemTime(t0);
       await as(A).mutation(api.receipts.generateUploadUrl, {}); // ticket 1
-      vi.setSystemTime(1_001_000);
+      vi.setSystemTime(t0 + 1000);
       const b1 = await t.run((ctx) => ctx.storage.store(new Blob(["one"])));
-      vi.setSystemTime(1_002_000);
+      vi.setSystemTime(t0 + 2000);
       await as(A).mutation(api.receipts.generateUploadUrl, {}); // ticket 2
-      vi.setSystemTime(1_003_000);
+      vi.setSystemTime(t0 + 3000);
       const b2 = await t.run((ctx) => ctx.storage.store(new Blob(["two"])));
       // The second upload finishes attaching first.
       await as(A).mutation(api.receipts.attach, {
