@@ -47,15 +47,18 @@ afterEach(() => {
 });
 
 function run(env: Record<string, string>) {
+  // A clean environment (no inherited CI, NODE_ENV, …) so the script alone
+  // decides what the CLI sees.
+  const cleanEnv: Record<string, string> = {
+    PATH: `${dir}:/usr/bin:/bin`,
+    CONVEX_SELF_HOSTED_URL: "http://convex:3210",
+    CONVEX_SELF_HOSTED_ADMIN_KEY: "gigfin|key",
+    BETTER_AUTH_SECRET: "secret",
+    SITE_URL: "http://localhost:3000",
+    ...env,
+  };
   const result = spawnSync("sh", [entrypoint], {
-    env: {
-      PATH: `${dir}:/usr/bin:/bin`,
-      CONVEX_SELF_HOSTED_URL: "http://convex:3210",
-      CONVEX_SELF_HOSTED_ADMIN_KEY: "gigfin|key",
-      BETTER_AUTH_SECRET: "secret",
-      SITE_URL: "http://localhost:3000",
-      ...env,
-    },
+    env: cleanEnv as NodeJS.ProcessEnv,
     encoding: "utf8",
   });
   let calls: string[] = [];
