@@ -150,7 +150,8 @@ app preferences (currency / units / tax jurisdiction) — set those up fresh in 
 ## Air-gap / offline
 
 GigFin needs no internet at runtime. The backend's anonymous telemetry beacon is
-disabled (`DISABLE_BEACON=true`) in the compose file. Files (receipts) are stored
+disabled (`DISABLE_BEACON=true`) in the compose file, and the app image sets
+`NEXT_TELEMETRY_DISABLED=1` so Next.js sends none either. Files (receipts) are stored
 locally in the backend volume. Note: self-service password reset requires email
 (`RESEND_API_KEY`); without it there is no self-service reset yet, so on an
 email-less instance an operator must help recover a locked-out account.
