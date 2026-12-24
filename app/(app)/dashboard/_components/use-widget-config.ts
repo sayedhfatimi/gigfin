@@ -3,33 +3,10 @@
 import type { DragEndEvent, DragStartEvent } from "@dnd-kit/core";
 import { arrayMove } from "@dnd-kit/sortable";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { defaultLayout, seedLayout } from "@/lib/dashboard-layout";
 import type { WidgetMeta } from "./widget-types";
 
 type SavedLayout = { order?: string[]; hidden?: string[] } | null | undefined;
-
-const orderIds = (widgets: WidgetMeta[]) => widgets.map((w) => w.id);
-const defaultHiddenIds = (widgets: WidgetMeta[]) =>
-  widgets.filter((w) => w.defaultHidden).map((w) => w.id);
-
-// Keep stored order valid against the current registry: drop unknown ids, append
-// newly-added widgets at the end (forward-compat). Mirrors v1's normalizeStoredOrder.
-function normalizeOrder(stored: unknown, widgets: WidgetMeta[]): string[] {
-  const ids = orderIds(widgets);
-  if (!Array.isArray(stored)) return ids;
-  const known = new Set(ids);
-  const filtered = stored.filter(
-    (v): v is string => typeof v === "string" && known.has(v),
-  );
-  return [...filtered, ...ids.filter((id) => !filtered.includes(id))];
-}
-
-function normalizeHidden(stored: unknown, widgets: WidgetMeta[]): string[] {
-  if (!Array.isArray(stored)) return defaultHiddenIds(widgets);
-  const known = new Set(orderIds(widgets));
-  return stored.filter(
-    (v): v is string => typeof v === "string" && known.has(v),
-  );
-}
 
 // Manages widget order + visibility + customize mode + drag handlers, persisting
 // to Convex via `onPersist` (replaces v1's localStorage).
@@ -38,12 +15,9 @@ export function useWidgetConfig(
   saved: SavedLayout,
   onPersist: (order: string[], hidden: string[]) => void,
 ) {
-  const [order, setOrder] = useState(() => orderIds(widgets));
-  const [hidden, setHidden] = useState(() => defaultHiddenIds(widgets));
-  const [committed, setCommitted] = useState(() => ({
-    order: orderIds(widgets),
-    hidden: defaultHiddenIds(widgets),
-  }));
+  const [order, setOrder] = useState(() => defaultLayout(widgets).order);
+  const [hidden, setHidden] = useState(() => defaultLayout(widgets).hidden);
+  const [committed, setCommitted] = useState(() => defaultLayout(widgets));
   const [isCustomizing, setIsCustomizing] = useState(false);
   const [activeId, setActiveId] = useState<string | null>(null);
   const loaded = useRef(false);
@@ -52,8 +26,7 @@ export function useWidgetConfig(
   useEffect(() => {
     if (loaded.current || saved === undefined) return;
     loaded.current = true;
-    const o = normalizeOrder(saved?.order, widgets);
-    const h = normalizeHidden(saved?.hidden, widgets);
+    const { order: o, hidden: h } = seedLayout(saved, widgets);
     setOrder(o);
     setHidden(h);
     setCommitted({ order: o, hidden: h });
@@ -115,8 +88,7 @@ export function useWidgetConfig(
     setActiveId(null);
   }, [committed]);
   const reset = useCallback(() => {
-    const o = orderIds(widgets);
-    const h = defaultHiddenIds(widgets);
+    const { order: o, hidden: h } = defaultLayout(widgets);
     setOrder(o);
     setHidden(h);
     setCommitted({ order: o, hidden: h });

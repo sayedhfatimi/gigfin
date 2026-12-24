@@ -49,7 +49,7 @@ export function SortableWidget({
           <HideButton onHide={onHide} />
           <button
             type="button"
-            aria-label="Drag to reorder"
+            aria-label="Reorder widget (drag, or press Space then the arrow keys)"
             className="absolute top-2 right-2 z-10 cursor-grab rounded-md bg-background/80 p-1 text-muted-foreground ring-1 ring-border hover:text-foreground active:cursor-grabbing"
             {...attributes}
             {...listeners}

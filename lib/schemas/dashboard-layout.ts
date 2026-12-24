@@ -16,3 +16,14 @@ export const dashboardLayoutFields = {
 export const dashboardLayoutSchema = z.object(dashboardLayoutFields);
 
 export type DashboardLayoutInput = z.infer<typeof dashboardLayoutSchema>;
+
+// Whether the user has customised the widget layout. The table requires
+// `order` and `hidden`, so a timeframe-only save inserts empty arrays; a
+// customised layout always saves every widget id in `order`. An empty or
+// missing order therefore means "not customised: use the registry defaults"
+// (R3-07).
+export function hasCustomLayout(
+  row: { order?: unknown; hidden?: unknown } | null | undefined,
+): boolean {
+  return Array.isArray(row?.order) && row.order.length > 0;
+}

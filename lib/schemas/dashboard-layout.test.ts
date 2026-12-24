@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { dashboardLayoutSchema } from "./dashboard-layout";
+import { dashboardLayoutSchema, hasCustomLayout } from "./dashboard-layout";
 
 describe("dashboardLayoutSchema", () => {
   it("accepts a full layout", () => {
@@ -26,5 +26,18 @@ describe("dashboardLayoutSchema", () => {
     expect(() =>
       dashboardLayoutSchema.parse({ order: [], hidden: 3 }),
     ).toThrow();
+  });
+});
+
+describe("hasCustomLayout (R3-07)", () => {
+  it("is false until a widget order has been saved", () => {
+    expect(hasCustomLayout(null)).toBe(false);
+    expect(hasCustomLayout({})).toBe(false);
+    // A timeframe-only save inserts empty arrays (the table requires them).
+    expect(hasCustomLayout({ order: [], hidden: [] })).toBe(false);
+  });
+
+  it("is true once the user has customised", () => {
+    expect(hasCustomLayout({ order: ["stats"], hidden: [] })).toBe(true);
   });
 });

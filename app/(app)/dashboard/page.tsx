@@ -2,10 +2,12 @@
 
 import { useMutation, useQuery } from "convex/react";
 import { useCallback } from "react";
+import { toast } from "sonner";
 import { Skeleton } from "@/components/ui/skeleton";
 import { api } from "@/convex/_generated/api";
 import { TimeframeProvider } from "@/lib/contexts/timeframe-context";
 import { TIMEFRAME_OPTIONS, type TimeframeKey } from "@/lib/dates";
+import { userMessage } from "@/lib/errors";
 import { WidgetGrid } from "./_components/widget-grid";
 
 const VALID_TIMEFRAMES = new Set(TIMEFRAME_OPTIONS.map((o) => o.value));
@@ -15,7 +17,9 @@ export default function DashboardPage() {
   const save = useMutation(api.dashboardLayout.save);
   const persistTimeframe = useCallback(
     (timeframe: TimeframeKey) => {
-      void save({ timeframe });
+      save({ timeframe }).catch((err) =>
+        toast.error(userMessage(err, "Couldn't save the timeframe")),
+      );
     },
     [save],
   );
