@@ -339,16 +339,40 @@ advice**.
 
 - **Set your jurisdiction** in **Settings → Preferences → Tax jurisdiction**
   (United Kingdom or United States).
+- **Tax years.** For the UK a tax year runs from 6 April to 5 April and is
+  named by both years (2026/27 is 6 April 2026 to 5 April 2027). For the US it
+  is the calendar year.
 - The **Tax estimate** dashboard widget shows the running figure for the current
-  tax year: income tax + National Insurance (UK) or self-employment tax (US),
-  your effective rate, and estimated take-home.
-- The **Reports** page (sidebar) gives the full year-end breakdown — totals,
-  tax, take-home, and breakdowns by platform and category — with a
-  **Print / Save as PDF** button for your records or accountant.
+  tax year: income tax + National Insurance (UK) or income tax + self-employment
+  tax (US), your effective rate, and estimated take-home. The **Mileage
+  deduction** widget covers the same tax year.
+- The **Reports** page (sidebar) gives the full breakdown for the tax year you
+  pick — totals, tax, take-home, and breakdowns by platform and category — with
+  a **Print / Save as PDF** button for your records or accountant. UK users pick
+  a tax year (e.g. 2026/27), US users a calendar year.
 
-It uses your income, expenses, and — where it helps — your mileage allowance. The
-mileage allowance is shown for information; whether to claim it is up to you and
-your accountant.
+It uses your income and expenses, leaves out non-deductible ones such as fines,
+and, for your vehicle, applies whichever is bigger: your actual running costs or
+the flat mileage allowance (UK simplified expenses: 45p a mile for the first
+10,000 miles before 2026/27, 55p from 2026/27, then 25p; US: the IRS standard
+mileage rate in force on the date you drove). The card says which one it used.
+
+What the estimate covers:
+
+- **UK** (rest-of-UK rates; Scottish income tax rates are not modelled): income
+  tax with the personal allowance tapering above £100,000, and Class 4 National
+  Insurance.
+- **US** (single filer, standard deduction): federal income tax after the
+  qualified business income (QBI) deduction, self-employment tax (none when your
+  net earnings are under $400), and the 0.9% Additional Medicare tax on
+  self-employment income over $200,000. When your taxable income is above the
+  QBI threshold, the QBI deduction is not estimated (its wage and property
+  limits need figures GigFin doesn't have) and the card says so. State taxes
+  are not included.
+
+GigFin keeps each year's rates. When it has no rates yet for the year you're
+looking at (for example a new tax year), it uses the nearest year it has and the
+card says **"Rates as of …"**, so you know which figures it used.
 
 ---
 

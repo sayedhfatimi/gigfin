@@ -1,37 +1,35 @@
 "use client";
 
 import { TaxCard } from "@/components/dashboard/tax-card";
+import { inRange, taxYearOf, taxYearRange } from "@/lib/dates";
 import { categoryDistribution } from "@/lib/expenses-agg";
+import { todayISO } from "@/lib/format";
 import { distanceOf, toMiles } from "@/lib/odometer";
 import type { WidgetProps } from "../widget-types";
 
-const sumInYear = <T extends { date: string }>(
-  rows: readonly T[],
-  year: number,
-  pick: (r: T) => number,
-) =>
-  rows.reduce(
-    (acc, r) => (r.date.startsWith(`${year}-`) ? acc + pick(r) : acc),
-    0,
-  );
-
-// Tax-year estimate. Fixed (tax year). TaxCard renders its own card.
+// Estimate for the current tax year (UK 6 April–5 April, US calendar year).
+// Fixed (tax year). TaxCard renders its own card.
 export function TaxWidget({ data }: WidgetProps) {
-  const year = new Date().getFullYear();
-  const incomeMinor = sumInYear(data.income, year, (r) => r.amountMinor);
-  const byCategory = categoryDistribution(
-    data.expenses.filter((r) => r.date.startsWith(`${year}-`)),
-  );
-  const distance = sumInYear(data.odometers, year, distanceOf);
+  const taxYear = taxYearOf(data.jurisdiction, todayISO());
+  const range = taxYearRange(data.jurisdiction, taxYear);
+  const inYear = (r: { date: string }) => inRange(r.date, range);
+  const incomeMinor = data.income
+    .filter(inYear)
+    .reduce((acc, r) => acc + r.amountMinor, 0);
+  const byCategory = categoryDistribution(data.expenses.filter(inYear));
+  const miles = data.odometers.filter(inYear).map((o) => ({
+    date: o.date,
+    miles: toMiles(distanceOf(o), data.odometerUnit),
+  }));
 
   return (
     <TaxCard
       jurisdiction={data.jurisdiction}
       currency={data.currency}
-      year={year}
+      taxYear={taxYear}
       incomeMinor={incomeMinor}
       byCategory={byCategory}
-      miles={toMiles(distance, data.odometerUnit)}
+      miles={miles}
     />
   );
 }

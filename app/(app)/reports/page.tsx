@@ -23,28 +23,42 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { api } from "@/convex/_generated/api";
-import { formatDuration, formatMoney, titleCase } from "@/lib/format";
+import { taxYearLabel, taxYearOf } from "@/lib/dates";
+import {
+  formatDate,
+  formatDuration,
+  formatMoney,
+  titleCase,
+  todayISO,
+} from "@/lib/format";
+import { type DistanceUnit, toMiles } from "@/lib/odometer";
 import {
   computeTaxableProfit,
   estimateTax,
   type TaxJurisdiction,
 } from "@/lib/tax";
 
-const KM_PER_MILE = 1.60934;
-
 export default function ReportsPage() {
-  const currentYear = new Date().getFullYear();
-  const [year, setYear] = useState(String(currentYear));
   const profile = useQuery(api.profiles.getMine);
-  const summary = useQuery(api.dashboard.summary, { year: Number(year) });
-
   const currency = profile?.currency ?? "GBP";
   const jurisdiction = (profile?.taxJurisdiction ?? "UK") as TaxJurisdiction;
-  const odometerUnit = profile?.odometerUnit ?? "km";
+  const odometerUnit = (profile?.odometerUnit ?? "km") as DistanceUnit;
+
+  // Years are tax years named by the year they start in: UK 6 April–5 April
+  // (2026 = 2026/27), US the calendar year. Until the user picks one, the
+  // current tax year for their jurisdiction.
+  const currentTaxYear = taxYearOf(jurisdiction, todayISO());
+  const [picked, setPicked] = useState<string | null>(null);
+  const year = picked ?? String(currentTaxYear);
+  // Wait for the profile: its jurisdiction decides the window.
+  const summary = useQuery(
+    api.dashboard.summary,
+    profile === undefined ? "skip" : { year: Number(year), jurisdiction },
+  );
 
   const yearOptions = Array.from({ length: 5 }, (_, i) => {
-    const y = String(currentYear - i);
-    return { value: y, label: y };
+    const y = currentTaxYear - i;
+    return { value: String(y), label: taxYearLabel(jurisdiction, y) };
   });
 
   return (
@@ -60,7 +74,7 @@ export default function ReportsPage() {
           <SelectField
             className="w-28"
             value={year}
-            onValueChange={setYear}
+            onValueChange={setPicked}
             options={yearOptions}
           />
           <Button onClick={() => window.print()}>
@@ -108,30 +122,35 @@ function ReportBody({
   year: number;
   currency: string;
   jurisdiction: TaxJurisdiction;
-  odometerUnit: string;
+  odometerUnit: DistanceUnit;
   summary: Summary;
 }) {
-  const yearMiles =
-    odometerUnit === "mi"
-      ? summary.yearDistance
-      : summary.yearDistance / KM_PER_MILE;
+  // Miles per month, dated so a mid-year US rate change is priced right.
+  const miles = summary.byMonth.map((m) => ({
+    date: `${m.year}-${String(m.month).padStart(2, "0")}-01`,
+    miles: toMiles(m.distance, odometerUnit),
+  }));
   const breakdown = computeTaxableProfit({
     jurisdiction,
+    taxYear: year,
     incomeMinor: summary.yearIncomeMinor,
     byCategory: summary.byCategory,
-    miles: yearMiles,
+    miles,
   });
   const tax = estimateTax(jurisdiction, breakdown.taxableProfitMinor, year);
+  const notes = [...new Set([...tax.notes, ...breakdown.mileageNotes])];
   const hours = summary.yearMinutes / 60;
-  const milesLabel = `${Math.round(yearMiles).toLocaleString()} mi`;
+  const milesLabel = `${Math.round(breakdown.businessMiles).toLocaleString()} mi`;
 
   return (
     <div className="space-y-6">
       <div>
-        <h2 className="font-semibold text-xl">Tax-year report · {year}</h2>
+        <h2 className="font-semibold text-xl">
+          Tax-year report · {tax.taxYear}
+        </h2>
         <p className="text-muted-foreground text-sm">
-          {jurisdiction} · estimate for the {year} calendar year. Not tax
-          advice.
+          {jurisdiction} · {formatDate(summary.start)} –{" "}
+          {formatDate(summary.end)}. Estimate, not tax advice.
         </p>
       </div>
 
@@ -169,6 +188,12 @@ function ReportBody({
                 label={tax.secondaryLabel}
                 value={formatMoney(tax.secondaryTaxMinor, currency)}
               />
+              {tax.additionalMedicareMinor > 0 && (
+                <ReportRow
+                  label="Additional Medicare tax"
+                  value={formatMoney(tax.additionalMedicareMinor, currency)}
+                />
+              )}
               <ReportRow
                 strong
                 label="Total estimated tax"
@@ -182,6 +207,12 @@ function ReportBody({
                 label="Effective tax rate"
                 value={`${(tax.effectiveRate * 100).toFixed(1)}%`}
               />
+              {tax.qbiDeductionMinor > 0 && (
+                <ReportRow
+                  label="QBI deduction (applied before income tax)"
+                  value={formatMoney(tax.qbiDeductionMinor, currency)}
+                />
+              )}
               {breakdown.nonDeductibleMinor > 0 && (
                 <ReportRow
                   label="Non-deductible — excluded (incl. fines)"
@@ -209,6 +240,11 @@ function ReportBody({
               )}
             </tbody>
           </table>
+          {notes.map((note) => (
+            <p key={note} className="pt-2 text-muted-foreground text-xs">
+              {note}
+            </p>
+          ))}
         </CardContent>
       </Card>
 
