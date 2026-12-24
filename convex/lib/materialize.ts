@@ -58,17 +58,22 @@ export async function materializeTemplates<
       );
       continue;
     }
+    const anchorDay = anchorFor(r);
     const { dates, next } = dueDates(
       r.nextDueDate,
       r.cadence,
-      r.anchorDay,
+      anchorDay,
       today,
       MATERIALIZE_BATCH,
     );
     if (dates.length === 0) continue;
     for (const date of dates) await engine.insert(ctx, r, date, now);
     // biome-ignore lint/suspicious/noExplicitAny: patch on a union of tables
-    await ctx.db.patch(r._id as any, { nextDueDate: next, updatedAt: now });
+    await ctx.db.patch(r._id as any, {
+      nextDueDate: next,
+      anchorDay,
+      updatedAt: now,
+    });
     if (next <= today) await engine.scheduleOne(ctx, r._id, today);
   }
 }
@@ -101,6 +106,13 @@ export async function materializeForUser<
   }
 }
 
+// A template's anchor day. Templates stored before anchors existed get one from
+// their current due date the first time they are materialised, paused or
+// resumed (a schedule that has already drifted to the 28th stays there).
+function anchorFor(r: { nextDueDate: string; anchorDay?: number }) {
+  return r.anchorDay ?? anchorDayOf(r.nextDueDate);
+}
+
 // Fields for a newly added template: its anchor day comes from the first due
 // date (R1-04).
 export function newTemplateFields(nextDueDate: string, now: number) {
@@ -128,19 +140,42 @@ export async function setTemplateActive<
   const now = Date.now();
   // biome-ignore lint/suspicious/noExplicitAny: patch on a union of tables
   const id = row._id as any;
-  if (!active || row.active) {
-    await ctx.db.patch(id, { active, updatedAt: now });
+  if (!isIsoDate(row.nextDueDate)) {
+    // Repair a corrupt pre-validation row: restart it from today.
+    const repaired = { nextDueDate: today, anchorDay: anchorDayOf(today) };
+    await ctx.db.patch(id, { active, ...repaired, updatedAt: now });
+    if (active) {
+      await materializeTemplates(
+        ctx,
+        engine,
+        [{ ...row, active, ...repaired }],
+        today,
+      );
+    }
     return;
   }
-  const nextDueDate = isIsoDate(row.nextDueDate)
-    ? firstOnOrAfter(row.nextDueDate, row.cadence, row.anchorDay, today)
-    : today; // repair a corrupt pre-validation row
-  await ctx.db.patch(id, { active: true, nextDueDate, updatedAt: now });
+  const anchorDay = anchorFor(row);
+  if (!active || row.active) {
+    await ctx.db.patch(id, { active, anchorDay, updatedAt: now });
+    return;
+  }
+  const nextDueDate = firstOnOrAfter(
+    row.nextDueDate,
+    row.cadence,
+    anchorDay,
+    today,
+  );
+  await ctx.db.patch(id, {
+    active: true,
+    nextDueDate,
+    anchorDay,
+    updatedAt: now,
+  });
   if (nextDueDate <= today) {
     await materializeTemplates(
       ctx,
       engine,
-      [{ ...row, active: true, nextDueDate }],
+      [{ ...row, active: true, nextDueDate, anchorDay }],
       today,
     );
   }
