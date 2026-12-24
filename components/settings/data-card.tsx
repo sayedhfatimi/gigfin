@@ -1,8 +1,8 @@
 "use client";
 
-import { useMutation, useQuery } from "convex/react";
+import { useConvex, useMutation } from "convex/react";
 import { Download, Upload } from "lucide-react";
-import { type ChangeEvent, useRef } from "react";
+import { type ChangeEvent, useRef, useState } from "react";
 import { toast } from "sonner";
 import { MigrateDialog } from "@/components/settings/migrate-dialog";
 import { Button } from "@/components/ui/button";
@@ -14,16 +14,27 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import { api } from "@/convex/_generated/api";
-import { EXPENSE_TYPES } from "@/convex/lib/constants";
-import { downloadText, parseCSV, toCSV } from "@/lib/csv";
-import { parseMoneyToMinor } from "@/lib/format";
+import { downloadText, toCSV } from "@/lib/csv";
+import {
+  type Built,
+  buildExpenseRows,
+  buildIncomeRows,
+  buildMileageRows,
+  buildShiftRows,
+  formatLineList,
+  importInChunks,
+  importSummary,
+} from "@/lib/csv-import";
+import { userMessage } from "@/lib/errors";
 
-const isDate = (s: string) => /^\d{4}-\d{2}-\d{2}$/.test(s);
 const major = (minor: number) => (minor / 100).toFixed(2);
-const EXPENSE_SET = new Set<string>(EXPENSE_TYPES);
+
+type ExportKind = "income" | "expenses" | "mileage" | "shifts";
 
 export function DataCard() {
-  const data = useQuery(api.data.exportAll);
+  // The export is fetched when a button is pressed, not held as a live
+  // subscription that re-reads four whole tables on every write (R4-07).
+  const convex = useConvex();
   const importIncome = useMutation(api.data.importIncome);
   const importExpenses = useMutation(api.data.importExpenses);
   const importOdometers = useMutation(api.data.importOdometers);
@@ -32,181 +43,161 @@ export function DataCard() {
   const expenseInput = useRef<HTMLInputElement>(null);
   const mileageInput = useRef<HTMLInputElement>(null);
   const shiftInput = useRef<HTMLInputElement>(null);
+  const [exporting, setExporting] = useState<ExportKind | null>(null);
+  const [importing, setImporting] = useState(false);
 
-  function exportIncome() {
-    if (!data) return;
-    const csv = toCSV(
-      ["date", "platform", "amount"],
-      data.income.map((i) => [i.date, i.platform, major(i.amountMinor)]),
-    );
-    downloadText("gigfin-income.csv", csv);
-  }
-
-  function exportExpenses() {
-    if (!data) return;
-    const csv = toCSV(
-      ["date", "type", "amount", "notes"],
-      data.expenses.map((e) => [
-        e.date,
-        e.expenseType,
-        major(e.amountMinor),
-        e.notes ?? "",
-      ]),
-    );
-    downloadText("gigfin-expenses.csv", csv);
-  }
-
-  function exportMileage() {
-    if (!data) return;
-    const csv = toCSV(
-      ["date", "start", "end", "notes"],
-      data.odometers.map((o) => [
-        o.date,
-        o.startReading,
-        o.endReading ?? "",
-        o.notes ?? "",
-      ]),
-    );
-    downloadText("gigfin-mileage.csv", csv);
-  }
-
-  function exportShifts() {
-    if (!data) return;
-    const csv = toCSV(
-      ["date", "start_min", "end_min", "platform", "notes"],
-      data.shifts.map((s) => [
-        s.date,
-        s.startMinutes,
-        s.endMinutes ?? "",
-        s.platform ?? "",
-        s.notes ?? "",
-      ]),
-    );
-    downloadText("gigfin-shifts.csv", csv);
-  }
-
-  async function onImportIncome(e: ChangeEvent<HTMLInputElement>) {
-    const file = e.target.files?.[0];
-    if (incomeInput.current) incomeInput.current.value = "";
-    if (!file) return;
-    const rows = parseCSV(await file.text())
-      .filter((r) => isDate(r[0]?.trim()))
-      .map((r) => ({
-        date: r[0].trim(),
-        platform: (r[1] ?? "").trim(),
-        amountMinor: parseMoneyToMinor(r[2] ?? ""),
-      }))
-      .filter((r) => r.platform && r.amountMinor !== null) as {
-      date: string;
-      platform: string;
-      amountMinor: number;
-    }[];
-    if (rows.length === 0) {
-      toast.error(
-        "No valid income rows found (expected date,platform,amount).",
-      );
-      return;
-    }
+  async function exportCSV(kind: ExportKind) {
+    setExporting(kind);
     try {
-      const n = await importIncome({ rows });
-      toast.success(`Imported ${n} income rows`);
-    } catch {
-      toast.error("Import failed");
+      const data = await convex.query(api.data.exportAll, {});
+      if (kind === "income") {
+        downloadText(
+          "gigfin-income.csv",
+          toCSV(
+            ["date", "platform", "amount"],
+            data.income.map((i) => [i.date, i.platform, major(i.amountMinor)]),
+          ),
+        );
+      } else if (kind === "expenses") {
+        downloadText(
+          "gigfin-expenses.csv",
+          toCSV(
+            ["date", "type", "amount", "notes"],
+            data.expenses.map((e) => [
+              e.date,
+              e.expenseType,
+              major(e.amountMinor),
+              e.notes ?? "",
+            ]),
+          ),
+        );
+      } else if (kind === "mileage") {
+        downloadText(
+          "gigfin-mileage.csv",
+          toCSV(
+            ["date", "start", "end", "notes"],
+            data.odometers.map((o) => [
+              o.date,
+              o.startReading,
+              o.endReading ?? "",
+              o.notes ?? "",
+            ]),
+          ),
+        );
+      } else {
+        downloadText(
+          "gigfin-shifts.csv",
+          toCSV(
+            ["date", "start_min", "end_min", "platform", "notes"],
+            data.shifts.map((s) => [
+              s.date,
+              s.startMinutes,
+              s.endMinutes ?? "",
+              s.platform ?? "",
+              s.notes ?? "",
+            ]),
+          ),
+        );
+      }
+    } catch (err) {
+      toast.error(userMessage(err, "Export failed"));
+    } finally {
+      setExporting(null);
     }
   }
 
-  async function onImportExpenses(e: ChangeEvent<HTMLInputElement>) {
+  // Read the chosen file, build rows (remembering skipped lines), send them in
+  // sequential chunks, and report what happened (R4-08, R1-12).
+  async function runImport<T>(
+    e: ChangeEvent<HTMLInputElement>,
+    input: HTMLInputElement | null,
+    {
+      noun,
+      build,
+      send,
+      expected,
+    }: {
+      noun: string;
+      build: (text: string) => Built<T>;
+      send: (rows: T[]) => Promise<number>;
+      expected: string;
+    },
+  ) {
     const file = e.target.files?.[0];
-    if (expenseInput.current) expenseInput.current.value = "";
+    if (input) input.value = "";
     if (!file) return;
-    const rows = parseCSV(await file.text())
-      .filter(
-        (r) => isDate(r[0]?.trim()) && EXPENSE_SET.has((r[1] ?? "").trim()),
-      )
-      .map((r) => ({
-        date: r[0].trim(),
-        expenseType: r[1].trim() as (typeof EXPENSE_TYPES)[number],
-        amountMinor: parseMoneyToMinor(r[2] ?? ""),
-        notes: (r[3] ?? "").trim() || undefined,
-      }))
-      .filter((r) => r.amountMinor !== null) as {
-      date: string;
-      expenseType: (typeof EXPENSE_TYPES)[number];
-      amountMinor: number;
-      notes?: string;
-    }[];
-    if (rows.length === 0) {
-      toast.error(
-        "No valid expense rows (expected date,type,amount with a known type).",
-      );
-      return;
-    }
+    setImporting(true);
     try {
-      const n = await importExpenses({ rows });
-      toast.success(`Imported ${n} expense rows`);
-    } catch {
-      toast.error("Import failed");
+      const built = build(await file.text());
+      if (built.rows.length === 0) {
+        toast.error(
+          built.skipped.length > 0
+            ? `No valid ${noun} rows (expected ${expected}). Check line${
+                built.skipped.length === 1 ? "" : "s"
+              } ${formatLineList(built.skipped)}.`
+            : `No ${noun} rows found (expected ${expected}).`,
+        );
+        return;
+      }
+      const result = await importInChunks(built.rows, send);
+      const summary = importSummary({
+        noun,
+        sent: built.rows.length,
+        inserted: result.inserted,
+        skippedLines: built.skipped,
+        failure:
+          result.failedAt === undefined
+            ? undefined
+            : {
+                message: userMessage(result.error, "The server refused it."),
+                line: built.lines[result.failedAt],
+              },
+      });
+      if (summary.ok && built.skipped.length === 0) {
+        toast.success(summary.message);
+      } else if (summary.ok) {
+        toast.warning(summary.message);
+      } else {
+        toast.error(summary.message);
+      }
+    } catch (err) {
+      toast.error(userMessage(err, "Import failed"));
+    } finally {
+      setImporting(false);
     }
   }
 
-  async function onImportMileage(e: ChangeEvent<HTMLInputElement>) {
-    const file = e.target.files?.[0];
-    if (mileageInput.current) mileageInput.current.value = "";
-    if (!file) return;
-    const num = (s: string) => {
-      const n = Number.parseFloat(s.trim());
-      return Number.isFinite(n) ? n : null;
-    };
-    const rows = parseCSV(await file.text())
-      .filter((r) => isDate(r[0]?.trim()) && num(r[1] ?? "") !== null)
-      .map((r) => ({
-        date: r[0].trim(),
-        startReading: num(r[1]) as number,
-        endReading: num(r[2] ?? "") ?? undefined,
-        notes: (r[3] ?? "").trim() || undefined,
-      }));
-    if (rows.length === 0) {
-      toast.error("No valid mileage rows (expected date,start,end,notes).");
-      return;
-    }
-    try {
-      const n = await importOdometers({ rows });
-      toast.success(`Imported ${n} mileage rows`);
-    } catch {
-      toast.error("Import failed");
-    }
-  }
+  const onImportIncome = (e: ChangeEvent<HTMLInputElement>) =>
+    runImport(e, incomeInput.current, {
+      noun: "income",
+      build: buildIncomeRows,
+      send: (rows) => importIncome({ rows }),
+      expected: "date,platform,amount",
+    });
 
-  async function onImportShifts(e: ChangeEvent<HTMLInputElement>) {
-    const file = e.target.files?.[0];
-    if (shiftInput.current) shiftInput.current.value = "";
-    if (!file) return;
-    const int = (s: string) => {
-      const n = Number.parseInt(s.trim(), 10);
-      return Number.isFinite(n) ? n : null;
-    };
-    const rows = parseCSV(await file.text())
-      .filter((r) => isDate(r[0]?.trim()) && int(r[1] ?? "") !== null)
-      .map((r) => ({
-        date: r[0].trim(),
-        startMinutes: int(r[1]) as number,
-        endMinutes: int(r[2] ?? "") ?? undefined,
-        platform: (r[3] ?? "").trim() || undefined,
-        notes: (r[4] ?? "").trim() || undefined,
-      }));
-    if (rows.length === 0) {
-      toast.error(
-        "No valid shift rows (expected date,start_min,end_min,platform,notes).",
-      );
-      return;
-    }
-    try {
-      const n = await importShifts({ rows });
-      toast.success(`Imported ${n} shift rows`);
-    } catch {
-      toast.error("Import failed");
-    }
-  }
+  const onImportExpenses = (e: ChangeEvent<HTMLInputElement>) =>
+    runImport(e, expenseInput.current, {
+      noun: "expense",
+      build: buildExpenseRows,
+      send: (rows) => importExpenses({ rows }),
+      expected: "date,type,amount,notes with a known type",
+    });
+
+  const onImportMileage = (e: ChangeEvent<HTMLInputElement>) =>
+    runImport(e, mileageInput.current, {
+      noun: "mileage",
+      build: buildMileageRows,
+      send: (rows) => importOdometers({ rows }),
+      expected: "date,start,end,notes",
+    });
+
+  const onImportShifts = (e: ChangeEvent<HTMLInputElement>) =>
+    runImport(e, shiftInput.current, {
+      noun: "shift",
+      build: buildShiftRows,
+      send: (rows) => importShifts({ rows }),
+      expected: "date,start_min,end_min,platform,notes",
+    });
 
   return (
     <Card>
@@ -221,8 +212,8 @@ export function DataCard() {
         <Button
           variant="outline"
           size="sm"
-          disabled={!data}
-          onClick={exportIncome}
+          disabled={exporting !== null}
+          onClick={() => exportCSV("income")}
         >
           <Download className="size-4" />
           Export income
@@ -230,8 +221,8 @@ export function DataCard() {
         <Button
           variant="outline"
           size="sm"
-          disabled={!data}
-          onClick={exportExpenses}
+          disabled={exporting !== null}
+          onClick={() => exportCSV("expenses")}
         >
           <Download className="size-4" />
           Export expenses
@@ -239,6 +230,7 @@ export function DataCard() {
         <Button
           variant="outline"
           size="sm"
+          disabled={importing}
           onClick={() => incomeInput.current?.click()}
         >
           <Upload className="size-4" />
@@ -247,6 +239,7 @@ export function DataCard() {
         <Button
           variant="outline"
           size="sm"
+          disabled={importing}
           onClick={() => expenseInput.current?.click()}
         >
           <Upload className="size-4" />
@@ -255,8 +248,8 @@ export function DataCard() {
         <Button
           variant="outline"
           size="sm"
-          disabled={!data}
-          onClick={exportMileage}
+          disabled={exporting !== null}
+          onClick={() => exportCSV("mileage")}
         >
           <Download className="size-4" />
           Export mileage
@@ -264,6 +257,7 @@ export function DataCard() {
         <Button
           variant="outline"
           size="sm"
+          disabled={importing}
           onClick={() => mileageInput.current?.click()}
         >
           <Upload className="size-4" />
@@ -272,8 +266,8 @@ export function DataCard() {
         <Button
           variant="outline"
           size="sm"
-          disabled={!data}
-          onClick={exportShifts}
+          disabled={exporting !== null}
+          onClick={() => exportCSV("shifts")}
         >
           <Download className="size-4" />
           Export shifts
@@ -281,6 +275,7 @@ export function DataCard() {
         <Button
           variant="outline"
           size="sm"
+          disabled={importing}
           onClick={() => shiftInput.current?.click()}
         >
           <Upload className="size-4" />
