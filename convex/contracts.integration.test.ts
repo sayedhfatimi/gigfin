@@ -199,6 +199,81 @@ describe("money and date contracts on every write path", () => {
     );
   });
 
+  it("odometers add/start/update/end refuse bad dates and readings", async () => {
+    const { as } = setup();
+    const c = as(U);
+    await expectInvalidArgs(
+      c.mutation(api.odometers.add, {
+        date: "2026-02-30",
+        startReading: 1,
+        endReading: 2,
+      }),
+    );
+    await expectInvalidArgs(
+      c.mutation(api.odometers.add, {
+        date: "2026-01-01",
+        startReading: Number.NaN,
+        endReading: 2,
+      }),
+    );
+    await expectInvalidArgs(
+      c.mutation(api.odometers.start, { date: "2026-13-01", startReading: 1 }),
+    );
+    await expectInvalidArgs(
+      c.mutation(api.odometers.start, { date: "2026-01-01", startReading: -1 }),
+    );
+    const id = await c.mutation(api.odometers.add, {
+      date: "2026-01-01",
+      startReading: 1,
+      endReading: 2,
+    });
+    await expectInvalidArgs(
+      c.mutation(api.odometers.update, {
+        id,
+        date: "1969-01-01",
+        startReading: 1,
+        endReading: 2,
+      }),
+    );
+    const open = await c.mutation(api.odometers.start, {
+      date: "2026-01-02",
+      startReading: 5,
+    });
+    await expectInvalidArgs(
+      c.mutation(api.odometers.end, {
+        id: open,
+        endReading: Number.POSITIVE_INFINITY,
+      }),
+    );
+  });
+
+  it.each(["", "   ", "x".repeat(81)])(
+    "vehicles.add/update refuse label %j",
+    async (label) => {
+      const { as } = setup();
+      await expectInvalidArgs(
+        as(U).mutation(api.vehicles.add, {
+          label,
+          vehicleType: "EV",
+          isDefault: false,
+        }),
+      );
+      const id = await as(U).mutation(api.vehicles.add, {
+        label: "Car",
+        vehicleType: "EV",
+        isDefault: false,
+      });
+      await expectInvalidArgs(
+        as(U).mutation(api.vehicles.update, {
+          id,
+          label,
+          vehicleType: "EV",
+          isDefault: false,
+        }),
+      );
+    },
+  );
+
   it("valid writes still succeed", async () => {
     const { t, as } = setup();
     const c = as(U);

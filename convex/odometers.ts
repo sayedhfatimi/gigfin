@@ -1,8 +1,9 @@
-import { v } from "convex/values";
+import { zid } from "convex-helpers/server/zod";
+import { odometerFields, odometerReading } from "../lib/schemas/odometer";
 import type { Id } from "./_generated/dataModel";
 import type { QueryCtx } from "./_generated/server";
 import { appError, ERROR_CODES } from "./lib/errors";
-import { authedMutationV, authedQueryV } from "./lib/functions";
+import { authedMutation, authedQueryV } from "./lib/functions";
 import { requireOwner } from "./lib/owner";
 
 async function assertOwnedVehicle(
@@ -27,11 +28,8 @@ function assertValidReadings(start: number, end: number) {
 }
 
 const fields = {
-  date: v.string(),
-  startReading: v.number(),
-  endReading: v.number(),
-  vehicleId: v.optional(v.id("vehicles")),
-  notes: v.optional(v.string()),
+  ...odometerFields,
+  vehicleId: zid("vehicles").optional(),
 };
 
 export const list = authedQueryV({
@@ -44,7 +42,7 @@ export const list = authedQueryV({
       .collect(),
 });
 
-export const add = authedMutationV({
+export const add = authedMutation({
   args: fields,
   handler: async (ctx, args) => {
     assertValidReadings(args.startReading, args.endReading);
@@ -61,12 +59,12 @@ export const add = authedMutationV({
 
 // Live logging: open a reading with just the start (the end is filled in later).
 // At most one open reading at a time.
-export const start = authedMutationV({
+export const start = authedMutation({
   args: {
-    date: v.string(),
-    startReading: v.number(),
-    vehicleId: v.optional(v.id("vehicles")),
-    notes: v.optional(v.string()),
+    date: odometerFields.date,
+    startReading: odometerReading,
+    vehicleId: zid("vehicles").optional(),
+    notes: odometerFields.notes,
   },
   handler: async (ctx, args) => {
     if (args.startReading < 0) {
@@ -100,8 +98,8 @@ export const start = authedMutationV({
 });
 
 // Close an open reading with the end value.
-export const end = authedMutationV({
-  args: { id: v.id("odometers"), endReading: v.number() },
+export const end = authedMutation({
+  args: { id: zid("odometers"), endReading: odometerReading },
   handler: async (ctx, args) => {
     const reading = requireOwner(ctx.userId, await ctx.db.get(args.id));
     assertValidReadings(reading.startReading, args.endReading);
@@ -112,8 +110,8 @@ export const end = authedMutationV({
   },
 });
 
-export const update = authedMutationV({
-  args: { id: v.id("odometers"), ...fields },
+export const update = authedMutation({
+  args: { id: zid("odometers"), ...fields },
   handler: async (ctx, args) => {
     requireOwner(ctx.userId, await ctx.db.get(args.id));
     assertValidReadings(args.startReading, args.endReading);
@@ -123,8 +121,8 @@ export const update = authedMutationV({
   },
 });
 
-export const remove = authedMutationV({
-  args: { id: v.id("odometers") },
+export const remove = authedMutation({
+  args: { id: zid("odometers") },
   handler: async (ctx, args) => {
     requireOwner(ctx.userId, await ctx.db.get(args.id));
     await ctx.db.delete(args.id);

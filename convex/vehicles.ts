@@ -1,8 +1,8 @@
-import { v } from "convex/values";
+import { zid } from "convex-helpers/server/zod";
+import { vehicleFields } from "../lib/schemas/vehicle";
 import type { Id } from "./_generated/dataModel";
 import type { MutationCtx } from "./_generated/server";
-import { vehicleTypeValidator } from "./lib/constants";
-import { authedMutationV, authedQueryV } from "./lib/functions";
+import { authedMutation, authedQueryV } from "./lib/functions";
 import { requireOwner } from "./lib/owner";
 
 async function clearDefaults(ctx: MutationCtx, userId: string) {
@@ -47,12 +47,8 @@ export const list = authedQueryV({
       .collect(),
 });
 
-export const add = authedMutationV({
-  args: {
-    label: v.string(),
-    vehicleType: vehicleTypeValidator,
-    isDefault: v.boolean(),
-  },
+export const add = authedMutation({
+  args: vehicleFields,
   handler: async (ctx, args) => {
     if (args.isDefault) await clearDefaults(ctx, ctx.userId);
     const now = Date.now();
@@ -67,13 +63,8 @@ export const add = authedMutationV({
   },
 });
 
-export const update = authedMutationV({
-  args: {
-    id: v.id("vehicles"),
-    label: v.string(),
-    vehicleType: vehicleTypeValidator,
-    isDefault: v.boolean(),
-  },
+export const update = authedMutation({
+  args: { id: zid("vehicles"), ...vehicleFields },
   handler: async (ctx, args) => {
     requireOwner(ctx.userId, await ctx.db.get(args.id));
     if (args.isDefault) await clearDefaults(ctx, ctx.userId);
@@ -86,8 +77,8 @@ export const update = authedMutationV({
   },
 });
 
-export const remove = authedMutationV({
-  args: { id: v.id("vehicles") },
+export const remove = authedMutation({
+  args: { id: zid("vehicles") },
   handler: async (ctx, args) => {
     requireOwner(ctx.userId, await ctx.db.get(args.id));
     await clearVehicleRefs(ctx, args.id);
