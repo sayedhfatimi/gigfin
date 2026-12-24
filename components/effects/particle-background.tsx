@@ -1,7 +1,8 @@
 "use client";
 
 import { useTheme } from "next-themes";
-import { useCallback, useEffect, useRef } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { bucketConnections, shouldDrawFrame } from "@/lib/particles";
 
 interface Particle {
   x: number;
@@ -31,7 +32,32 @@ interface ParticleBackgroundProps {
  *   light mode → the brand emerald (#108050)
  *
  * Dependency-free; adapted from the shared valeon/plutarc/vocasync component.
+ *
+ * Battery budget (R4-14): under `prefers-reduced-motion` it draws one static
+ * frame and never animates; otherwise it pauses while the tab is hidden,
+ * draws at most ~30 frames a second, and strokes connection lines in a few
+ * opacity bands rather than one stroke per line.
  */
+
+const CONNECTION_BANDS = 4;
+
+function usePrefersReducedMotion(): boolean {
+  // Read up front (it doesn't affect markup) so a reduced-motion user never
+  // gets even a first animated frame.
+  const [reduced, setReduced] = useState(
+    () =>
+      typeof window !== "undefined" &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches,
+  );
+  useEffect(() => {
+    const query = window.matchMedia("(prefers-reduced-motion: reduce)");
+    setReduced(query.matches);
+    const onChange = () => setReduced(query.matches);
+    query.addEventListener("change", onChange);
+    return () => query.removeEventListener("change", onChange);
+  }, []);
+  return reduced;
+}
 export function ParticleBackground({
   particleCount = 80,
   connectionDistance = 120,
@@ -46,6 +72,9 @@ export function ParticleBackground({
   const animationRef = useRef<number>(0);
   const mouseRef = useRef({ x: -1000, y: -1000 });
   const isDark = resolvedTheme === "dark";
+  const reducedMotion = usePrefersReducedMotion();
+  const animated = !reducedMotion;
+  const interactive = mouseInteraction && animated;
 
   const initParticles = useCallback(
     (width: number, height: number) => {
@@ -76,32 +105,66 @@ export function ParticleBackground({
     const particleColor = isDark ? "52, 211, 153" : "16, 128, 80";
     const connectionColor = particleColor;
 
+    const draw = () => {
+      const w = window.innerWidth;
+      const h = window.innerHeight;
+      ctx.clearRect(0, 0, w, h);
+      const particles = particlesRef.current;
+
+      for (const p of particles) {
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, p.radius, 0, Math.PI * 2);
+        ctx.fillStyle = `rgba(${particleColor},${p.opacity})`;
+        ctx.fill();
+      }
+
+      if (showConnections) {
+        ctx.lineWidth = 0.5;
+        const bands = bucketConnections(
+          particles,
+          connectionDistance,
+          CONNECTION_BANDS,
+        );
+        bands.forEach((pairs, band) => {
+          if (pairs.length === 0) return;
+          // The band's middle strength, at the original 0.15 peak opacity.
+          const opacity = ((band + 0.5) / CONNECTION_BANDS) * 0.15;
+          ctx.beginPath();
+          for (const [i, j] of pairs) {
+            ctx.moveTo(particles[i].x, particles[i].y);
+            ctx.lineTo(particles[j].x, particles[j].y);
+          }
+          ctx.strokeStyle = `rgba(${connectionColor},${opacity})`;
+          ctx.stroke();
+        });
+      }
+    };
+
     const resize = () => {
       const dpr = window.devicePixelRatio || 1;
       canvas.width = window.innerWidth * dpr;
       canvas.height = window.innerHeight * dpr;
       canvas.style.width = `${window.innerWidth}px`;
       canvas.style.height = `${window.innerHeight}px`;
-      ctx.scale(dpr, dpr);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
       if (particlesRef.current.length === 0) {
         initParticles(window.innerWidth, window.innerHeight);
       }
+      // Resizing clears the canvas; a static frame has to be redrawn.
+      if (!animated) draw();
     };
 
     const handleMouseMove = (e: MouseEvent) => {
       mouseRef.current = { x: e.clientX, y: e.clientY };
     };
 
-    const animate = () => {
+    const step = () => {
       const w = window.innerWidth;
       const h = window.innerHeight;
-      ctx.clearRect(0, 0, w, h);
-
-      const particles = particlesRef.current;
       const mouse = mouseRef.current;
 
-      for (const p of particles) {
+      for (const p of particlesRef.current) {
         p.x += p.vx;
         p.y += p.vy;
 
@@ -110,11 +173,11 @@ export function ParticleBackground({
         if (p.y < 0) p.y = h;
         if (p.y > h) p.y = 0;
 
-        if (mouseInteraction) {
+        if (interactive) {
           const dx = p.x - mouse.x;
           const dy = p.y - mouse.y;
           const dist = Math.sqrt(dx * dx + dy * dy);
-          if (dist < 150) {
+          if (dist < 150 && dist > 0) {
             const force = (150 - dist) / 150;
             p.vx += (dx / dist) * force * 0.02;
             p.vy += (dy / dist) * force * 0.02;
@@ -126,53 +189,51 @@ export function ParticleBackground({
           p.vx *= 0.98;
           p.vy *= 0.98;
         }
-
-        ctx.beginPath();
-        ctx.arc(p.x, p.y, p.radius, 0, Math.PI * 2);
-        ctx.fillStyle = `rgba(${particleColor},${p.opacity})`;
-        ctx.fill();
       }
+    };
 
-      if (showConnections) {
-        for (let i = 0; i < particles.length; i++) {
-          for (let j = i + 1; j < particles.length; j++) {
-            const dx = particles[i].x - particles[j].x;
-            const dy = particles[i].y - particles[j].y;
-            const dist = Math.sqrt(dx * dx + dy * dy);
-
-            if (dist < connectionDistance) {
-              const opacity = (1 - dist / connectionDistance) * 0.15;
-              ctx.beginPath();
-              ctx.moveTo(particles[i].x, particles[i].y);
-              ctx.lineTo(particles[j].x, particles[j].y);
-              ctx.strokeStyle = `rgba(${connectionColor},${opacity})`;
-              ctx.lineWidth = 0.5;
-              ctx.stroke();
-            }
-          }
-        }
-      }
-
+    let lastDrawn = 0;
+    const animate = (now: number) => {
       animationRef.current = requestAnimationFrame(animate);
+      if (!shouldDrawFrame(lastDrawn, now)) return;
+      lastDrawn = now;
+      step();
+      draw();
+    };
+
+    const start = () => {
+      cancelAnimationFrame(animationRef.current);
+      animationRef.current = requestAnimationFrame(animate);
+    };
+    const stop = () => cancelAnimationFrame(animationRef.current);
+    // No drawing at all while the tab is hidden.
+    const onVisibility = () => {
+      if (document.visibilityState === "hidden") stop();
+      else start();
     };
 
     resize();
-    animate();
     window.addEventListener("resize", resize);
-    if (mouseInteraction) {
+    if (animated) {
+      if (document.visibilityState !== "hidden") start();
+      document.addEventListener("visibilitychange", onVisibility);
+    }
+    if (interactive) {
       window.addEventListener("mousemove", handleMouseMove);
     }
 
     return () => {
-      cancelAnimationFrame(animationRef.current);
+      stop();
       window.removeEventListener("resize", resize);
       window.removeEventListener("mousemove", handleMouseMove);
+      document.removeEventListener("visibilitychange", onVisibility);
     };
   }, [
     initParticles,
     showConnections,
     connectionDistance,
-    mouseInteraction,
+    interactive,
+    animated,
     speed,
     isDark,
   ]);
