@@ -2,14 +2,31 @@
 
 export const FRAME_INTERVAL_MS = 1000 / 30;
 
+// rAF timestamps jitter by a fraction of a millisecond, so two 60 Hz frames can
+// land just under 33.3 ms apart; a strict cap would then skip a frame and the
+// rate would wobble between 20 and 30 fps. Accept frames from 85% of the
+// interval.
+const JITTER_TOLERANCE = 0.85;
+
 // Whether enough time has passed since the last drawn frame (a ~30 fps cap;
-// requestAnimationFrame runs at the display rate, up to 120 Hz).
+// requestAnimationFrame runs at the display rate, up to 144 Hz).
 export function shouldDrawFrame(
   lastDrawn: number,
   now: number,
   interval = FRAME_INTERVAL_MS,
 ): boolean {
-  return now - lastDrawn >= interval;
+  return now - lastDrawn >= interval * JITTER_TOLERANCE;
+}
+
+// Particle velocities are tuned per 60 Hz frame.
+export const BASE_FRAME_MS = 1000 / 60;
+const MAX_STEP = 4;
+
+// How many 60 Hz frames' worth of motion to apply for `elapsedMs`, so the
+// particles move at the same speed whatever the draw rate. Long gaps are
+// capped to avoid a visible jump.
+export function stepScale(elapsedMs: number): number {
+  return Math.min(MAX_STEP, Math.max(0, elapsedMs / BASE_FRAME_MS));
 }
 
 type Point = { x: number; y: number };
