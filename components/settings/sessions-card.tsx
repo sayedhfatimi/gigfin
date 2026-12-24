@@ -13,6 +13,8 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import { authClient } from "@/lib/auth-client";
+import { userMessage } from "@/lib/errors";
+import { describeDevice } from "@/lib/user-agent";
 
 type SessionRow = {
   id: string;
@@ -22,31 +24,6 @@ type SessionRow = {
   createdAt: string | number | Date;
   expiresAt: string | number | Date;
 };
-
-function describeDevice(ua?: string | null): string {
-  if (!ua) return "Unknown device";
-  const browser = /Edg/.test(ua)
-    ? "Edge"
-    : /Chrome/.test(ua)
-      ? "Chrome"
-      : /Firefox/.test(ua)
-        ? "Firefox"
-        : /Safari/.test(ua)
-          ? "Safari"
-          : "Browser";
-  const os = /Windows/.test(ua)
-    ? "Windows"
-    : /Mac OS|Macintosh/.test(ua)
-      ? "macOS"
-      : /Android/.test(ua)
-        ? "Android"
-        : /iPhone|iPad|iOS/.test(ua)
-          ? "iOS"
-          : /Linux/.test(ua)
-            ? "Linux"
-            : "";
-  return os ? `${browser} · ${os}` : browser;
-}
 
 function formatWhen(value: string | number | Date): string {
   return new Date(value).toLocaleString("en-GB", {
@@ -58,22 +35,31 @@ function formatWhen(value: string | number | Date): string {
 export function SessionsCard() {
   const { data: session } = authClient.useSession();
   const currentToken = session?.session?.token;
-  const [rows, setRows] = useState<SessionRow[] | null>(null);
+  // null while loading; "error" when the list couldn't be fetched.
+  const [rows, setRows] = useState<SessionRow[] | "error" | null>(null);
   const [busy, setBusy] = useState(false);
 
   const load = useCallback(async () => {
-    const res = await authClient.listSessions();
-    if (res.error) {
-      toast.error(res.error.message ?? "Failed to load sessions");
-      setRows([]);
-    } else {
-      setRows((res.data ?? []) as SessionRow[]);
+    try {
+      const res = await authClient.listSessions();
+      if (res.error) {
+        toast.error(res.error.message ?? "Failed to load sessions");
+        setRows("error");
+      } else {
+        setRows((res.data ?? []) as SessionRow[]);
+      }
+    } catch (err) {
+      toast.error(userMessage(err, "Failed to load sessions"));
+      setRows("error");
     }
   }, []);
 
+  // Reload whenever this device's session token changes (e.g. a password
+  // change replaces every session), so "This device" stays right (R4-10).
+  // biome-ignore lint/correctness/useExhaustiveDependencies: currentToken is the reload trigger
   useEffect(() => {
     load();
-  }, [load]);
+  }, [load, currentToken]);
 
   async function revoke(token: string) {
     setBusy(true);
@@ -81,6 +67,8 @@ export function SessionsCard() {
       const res = await authClient.revokeSession({ token });
       if (res.error) toast.error(res.error.message ?? "Failed to revoke");
       else await load();
+    } catch (err) {
+      toast.error(userMessage(err, "Failed to revoke"));
     } finally {
       setBusy(false);
     }
@@ -95,12 +83,15 @@ export function SessionsCard() {
         toast.success("Other sessions signed out");
         await load();
       }
+    } catch (err) {
+      toast.error(userMessage(err, "Failed to sign out other sessions"));
     } finally {
       setBusy(false);
     }
   }
 
-  const others = (rows ?? []).filter((r) => r.token !== currentToken);
+  const list = Array.isArray(rows) ? rows : [];
+  const others = list.filter((r) => r.token !== currentToken);
 
   return (
     <Card>
@@ -135,6 +126,22 @@ export function SessionsCard() {
           <p className="flex items-center gap-2 text-muted-foreground text-sm">
             <Loader2 className="size-4 animate-spin" /> Loading…
           </p>
+        ) : rows === "error" ? (
+          <div className="flex items-center gap-3 text-sm">
+            <p className="text-muted-foreground">
+              Couldn&apos;t load sessions.
+            </p>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => {
+                setRows(null);
+                load();
+              }}
+            >
+              Retry
+            </Button>
+          </div>
         ) : rows.length === 0 ? (
           <p className="text-muted-foreground text-sm">No active sessions.</p>
         ) : (
