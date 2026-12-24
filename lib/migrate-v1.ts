@@ -71,7 +71,8 @@ export type MigrationLedger = {
 export type MigrationPayload = MigrationLedger & {
   vehicles: MigrationVehicle[];
   charging: MigrationCharging[];
-  // Rows dropped here because a v1 enum value has no v2 equivalent.
+  // Rows dropped here: a v1 enum value with no v2 equivalent, or a number
+  // that doesn't parse.
   dropped: number;
 };
 
@@ -81,7 +82,12 @@ const UNIT = new Set<string>(UNIT_RATE_UNITS);
 
 const present = (v: unknown) => v !== null && v !== undefined && v !== "";
 const optString = (v: unknown) => (present(v) ? String(v) : undefined);
-const optNumber = (v: unknown) => (present(v) ? Number(v) : undefined);
+// A required number: NaN when absent or unparseable, so the row is dropped and
+// counted here (JSON would turn NaN into null and fail the whole chunk).
+const num = (v: unknown) => (present(v) ? Number(v) : Number.NaN);
+const isNum = (v: unknown) => Number.isFinite(num(v));
+// An optional number: undefined when absent or unparseable.
+const optNumber = (v: unknown) => (isNum(v) ? Number(v) : undefined);
 
 // v1 dates: ISO dates or datetimes keep their date part; a number is read as
 // a Unix timestamp (seconds or milliseconds). Anything else passes through
@@ -122,21 +128,23 @@ export function mapV1(tables: V1Tables): MigrationPayload {
     }),
   );
 
-  const income = tables.income.map(
+  const income = keep(
+    tables.income,
+    (r) => isNum(r.amount),
     (r): MigrationIncome => ({
       platform: String(r.platform ?? ""),
       // v1 stored income as a major-unit float.
-      amountMinor: Math.round((Number(r.amount) || 0) * 100),
+      amountMinor: Math.round(num(r.amount) * 100),
       date: v1Date(r.date),
     }),
   );
 
   const expenses = keep(
     tables.expenses,
-    (r) => EXP.has(String(r.expense_type)),
+    (r) => EXP.has(String(r.expense_type)) && isNum(r.amount_minor),
     (r): MigrationExpense => ({
       expenseType: String(r.expense_type) as ExpenseType,
-      amountMinor: Number(r.amount_minor),
+      amountMinor: num(r.amount_minor),
       date: v1Date(r.paid_at),
       oldVehicleId: optString(r.vehicle_profile_id),
       notes: optString(r.notes),
@@ -147,10 +155,15 @@ export function mapV1(tables: V1Tables): MigrationPayload {
     }),
   );
 
-  const odometers = tables.odometers.map(
+  const odometers = keep(
+    tables.odometers,
+    // A NULL end is an open reading; an unparseable one drops the row.
+    (r) =>
+      isNum(r.start_reading) &&
+      (!present(r.end_reading) || isNum(r.end_reading)),
     (r): MigrationOdometer => ({
       date: v1Date(r.date),
-      startReading: Number(r.start_reading),
+      startReading: num(r.start_reading),
       endReading: optNumber(r.end_reading),
       oldVehicleId: optString(r.vehicle_profile_id),
       notes: optString(r.notes),
@@ -159,10 +172,10 @@ export function mapV1(tables: V1Tables): MigrationPayload {
 
   const charging = keep(
     tables.charging,
-    (r) => UNIT.has(String(r.unit_rate_unit)),
+    (r) => UNIT.has(String(r.unit_rate_unit)) && isNum(r.unit_rate_minor),
     (r): MigrationCharging => ({
       label: String(r.label ?? ""),
-      unitRateMinor: Number(r.unit_rate_minor),
+      unitRateMinor: num(r.unit_rate_minor),
       unitRateUnit: String(r.unit_rate_unit) as UnitRateUnit,
     }),
   );
@@ -171,8 +184,9 @@ export function mapV1(tables: V1Tables): MigrationPayload {
 }
 
 // Split the ledger rows into chunks that each fit one Convex mutation: at most
-// `maxRows` rows and about `maxBytes` of JSON per chunk (the CLI passes each
-// chunk as one command-line argument, R2-09).
+// `maxRows` rows and at most `maxBytes` of UTF-8 JSON for the rows (the CLI
+// passes each chunk as one command-line argument, R2-09; the argv limit is in
+// bytes, so notes in Arabic or CJK count two or three bytes a character).
 export function chunkLedger(
   ledger: MigrationLedger,
   { maxRows = 1000, maxBytes = Number.POSITIVE_INFINITY } = {},
@@ -181,11 +195,12 @@ export function chunkLedger(
   let cur: MigrationLedger = { income: [], expenses: [], odometers: [] };
   let rows = 0;
   let bytes = 0;
+  const encoder = new TextEncoder();
   const push = <K extends keyof MigrationLedger>(
     key: K,
     row: MigrationLedger[K][number],
   ) => {
-    const size = JSON.stringify(row).length + 1;
+    const size = encoder.encode(JSON.stringify(row)).length + 1;
     if (rows > 0 && (rows >= maxRows || bytes + size > maxBytes)) {
       chunks.push(cur);
       cur = { income: [], expenses: [], odometers: [] };
