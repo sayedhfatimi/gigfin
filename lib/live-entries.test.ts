@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { formatDuration } from "./format";
 import {
   isOpenReading,
@@ -78,5 +78,45 @@ describe("shiftEndMode (R3-05)", () => {
   it("asks for a shift dated in the future", () => {
     const shift = { date: "2026-12-25", startMinutes: 9 * 60 };
     expect(shiftEndMode(shift, at(2026, 12, 24, 10))).toBe("ask");
+  });
+});
+
+describe("across a DST change, the card shows what will be logged (R3-05)", () => {
+  // The backend stores wall-clock end minutes and wraps past midnight, so the
+  // logged duration is wall-clock time, not real elapsed time.
+  const original = process.env.TZ;
+  beforeAll(() => {
+    process.env.TZ = "Europe/London";
+  });
+  afterAll(() => {
+    if (original === undefined) delete process.env.TZ;
+    else process.env.TZ = original;
+  });
+
+  it("clocks forward: 00:30 to 03:30 is logged as 3h (2h real)", () => {
+    const shift = { date: "2026-03-29", startMinutes: 30 };
+    const now = at(2026, 3, 29, 3, 30);
+    expect(shiftElapsedMinutes(shift, now)).toBe(180);
+  });
+
+  it("clocks back: 00:30 to 03:30 is logged as 3h (4h real)", () => {
+    const shift = { date: "2026-10-25", startMinutes: 30 };
+    const now = at(2026, 10, 25, 3, 30);
+    expect(shiftElapsedMinutes(shift, now)).toBe(180);
+  });
+
+  it("asks for the end time once the wall clock has passed 24 h", () => {
+    // 01:30 Sat to 02:10 Sun is 23h40 real, but 24h40 on the wall clock: the
+    // backend would store 40 minutes, so ending at now isn't offered.
+    const shift = { date: "2026-03-28", startMinutes: 90 };
+    expect(shiftEndMode(shift, at(2026, 3, 29, 2, 10))).toBe("ask");
+    expect(shiftEndMode(shift, at(2026, 3, 29, 0, 50))).toBe("now");
+  });
+
+  it("keeps the owner's overnight case at 3h 30m", () => {
+    const shift = { date: "2026-12-23", startMinutes: 22 * 60 };
+    expect(
+      formatDuration(shiftElapsedMinutes(shift, at(2026, 12, 24, 1, 30))),
+    ).toBe("3h 30m");
   });
 });
