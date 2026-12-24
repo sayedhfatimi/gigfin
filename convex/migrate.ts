@@ -16,11 +16,15 @@ import { requireOwner } from "./lib/owner";
 
 // One-time GigFin v1 import, in two steps so no single transaction has to
 // hold the whole ledger (R1-12, R2-09):
-//   1. start: vehicles and charging vendors; returns the old -> new vehicle id
-//      map. Refused when the account already has ledger data unless the caller
+//   1. start: vehicles and charging vendors, in one transaction; records a
+//      migration run holding the old -> new vehicle id map and returns its id.
+//      Refused when the account already has ledger data unless the caller
 //      confirms (R1-13).
-//   2. chunk (repeated): income, expenses and odometer readings, with the
-//      vehicle id map.
+//   2. chunk (repeated): income, expenses and odometer readings, each with the
+//      run id and its chunk index. A committed chunk is recorded, so a failed
+//      import resumes by re-sending every chunk of the same run: committed
+//      ones are skipped, nothing is duplicated, and resuming never meets the
+//      re-run guard.
 // The browser dialog calls importStart/importChunk for the signed-in user; the
 // operator CLI (scripts/migrate-sqlite.ts) calls the internal startForUser /
 // importForUser with the deployment admin key, so there's no public endpoint
@@ -71,9 +75,6 @@ const chargingArg = v.array(
     unitRateUnit: v.string(),
   }),
 );
-const vehicleIdsArg = v.array(
-  v.object({ oldId: v.string(), id: v.id("vehicles") }),
-);
 const ledgerArgs = {
   income: v.array(
     v.object({
@@ -115,7 +116,8 @@ type StartData = {
   confirm?: boolean;
 };
 type ChunkData = {
-  vehicleIds: { oldId: string; id: Id<"vehicles"> }[];
+  runId: Id<"migrationRuns">;
+  index: number;
   income: unknown[];
   expenses: unknown[];
   odometers: unknown[];
@@ -193,7 +195,11 @@ export async function applyStart(
     charging++;
   }
   return {
-    vehicleIds,
+    runId: await ctx.db.insert("migrationRuns", {
+      userId,
+      vehicleIds,
+      createdAt: now,
+    }),
     vehicles: vehicles.length,
     charging,
     skipped:
@@ -206,12 +212,33 @@ export async function applyChunk(
   userId: string,
   data: ChunkData,
 ) {
+  const run = requireOwner(userId, await ctx.db.get(data.runId));
+  if (!Number.isInteger(data.index) || data.index < 0) {
+    throw appError(ERROR_CODES.INVALID_INPUT, "Invalid chunk index.");
+  }
+  // Already committed (a resume re-sends every chunk): report, don't re-insert.
+  const done = await ctx.db
+    .query("migrationChunks")
+    .withIndex("by_run_index", (q) =>
+      q.eq("runId", run._id).eq("index", data.index),
+    )
+    .unique();
+  if (done) {
+    return {
+      income: done.income,
+      expenses: done.expenses,
+      odometers: done.odometers,
+      skipped: done.skipped,
+      alreadyImported: true,
+    };
+  }
+
   const now = Date.now();
-  // The id map comes from the caller: every vehicle in it must be theirs.
+  // Vehicles from the run's start step that still exist.
   const vmap = new Map<string, Id<"vehicles">>();
-  for (const { oldId, id } of data.vehicleIds) {
-    requireOwner(userId, await ctx.db.get(id));
-    vmap.set(oldId, id);
+  for (const { oldId, id } of run.vehicleIds) {
+    const vehicle = await ctx.db.get(id);
+    if (vehicle?.userId === userId) vmap.set(oldId, id);
   }
   const vehicleFor = (oldId?: string) =>
     oldId === undefined ? undefined : vmap.get(oldId);
@@ -260,7 +287,7 @@ export async function applyChunk(
     odometers++;
   }
 
-  return {
+  const counts = {
     income,
     expenses,
     odometers,
@@ -272,6 +299,12 @@ export async function applyChunk(
       expenses -
       odometers,
   };
+  await ctx.db.insert("migrationChunks", {
+    runId: run._id,
+    index: data.index,
+    ...counts,
+  });
+  return { ...counts, alreadyImported: false };
 }
 
 // In-app import for the signed-in user (the "Migrate from GigFin v1" dialog).
@@ -284,8 +317,16 @@ export const importStart = authedMutationV({
   handler: (ctx, args) => applyStart(ctx, ctx.userId, args),
 });
 
+const chunkArgs = {
+  runId: v.id("migrationRuns"),
+  index: v.number(),
+  ...ledgerArgs,
+};
+
+// One chunk of a run. Re-sending a committed chunk is a no-op, so after a
+// failure the caller resumes by sending every chunk again with the same run.
 export const importChunk = authedMutationV({
-  args: { vehicleIds: vehicleIdsArg, ...ledgerArgs },
+  args: chunkArgs,
   handler: (ctx, args) => applyChunk(ctx, ctx.userId, args),
 });
 
@@ -330,9 +371,12 @@ export const startForUser = internalMutation({
   },
 });
 
-// CLI step 2, once per chunk, with the user id startForUser returned.
+// CLI step 2, once per chunk, against the run startForUser returned.
 export const importForUser = internalMutation({
-  args: { userId: v.string(), vehicleIds: vehicleIdsArg, ...ledgerArgs },
-  handler: async (ctx, { userId, ...data }) =>
-    applyChunk(ctx, await resolveUser(ctx, { userId }), data),
+  args: chunkArgs,
+  handler: async (ctx, data) => {
+    const run = await ctx.db.get(data.runId);
+    if (!run) throw appError(ERROR_CODES.NOT_FOUND, "Migration run not found.");
+    return applyChunk(ctx, run.userId, data);
+  },
 });

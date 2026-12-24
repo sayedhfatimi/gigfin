@@ -183,6 +183,26 @@ export default defineSchema({
     createdAt: v.number(),
   }).index("by_user", ["userId", "createdAt"]),
 
+  // A v1 migration in progress (or done): the vehicle id map from its start
+  // step, so ledger chunks can be sent, and re-sent, against the same run.
+  migrationRuns: defineTable({
+    userId: v.string(),
+    vehicleIds: v.array(v.object({ oldId: v.string(), id: v.id("vehicles") })),
+    createdAt: v.number(),
+  }).index("by_user", ["userId"]),
+
+  // One row per committed chunk of a migration run, with what it imported:
+  // re-sending a committed chunk (resuming after a failure) is a no-op that
+  // returns these counts.
+  migrationChunks: defineTable({
+    runId: v.id("migrationRuns"),
+    index: v.number(),
+    income: v.number(),
+    expenses: v.number(),
+    odometers: v.number(),
+    skipped: v.number(),
+  }).index("by_run_index", ["runId", "index"]),
+
   // Per-user customizable dashboard: widget order, hidden widget ids, and the
   // selected global timeframe. One row per user (upserted). Widget ids are
   // opaque strings owned by the client-side registry.
