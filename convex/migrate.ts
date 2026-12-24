@@ -1,196 +1,331 @@
 import { v } from "convex/values";
+import { z } from "zod";
+import { minorUnits } from "../lib/schemas/common";
+import { expenseFields } from "../lib/schemas/expense";
+import { incomeSchema } from "../lib/schemas/income";
+import { odometerImportRowSchema } from "../lib/schemas/odometer";
+import { components } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import type { MutationCtx } from "./_generated/server";
-import { mutation } from "./_generated/server";
-import {
-  type ExpenseType,
-  expenseTypeValidator,
-  type UnitRateUnit,
-  unitRateUnitValidator,
-  type VehicleType,
-  vehicleTypeValidator,
-} from "./lib/constants";
+import { internalMutation } from "./_generated/server";
+import { authComponent } from "./auth";
+import { UNIT_RATE_UNITS, VEHICLE_TYPES } from "./lib/constants";
+import { appError, ERROR_CODES } from "./lib/errors";
 import { authedMutationV } from "./lib/functions";
+import { requireOwner } from "./lib/owner";
 
-type ImportData = {
-  vehicles: {
-    oldId: string;
-    label: string;
-    vehicleType: VehicleType;
-    isDefault: boolean;
-  }[];
-  income: { platform: string; amountMinor: number; date: string }[];
-  expenses: {
-    expenseType: ExpenseType;
-    amountMinor: number;
-    date: string;
-    oldVehicleId?: string;
-    notes?: string;
-    unitRateMinor?: number;
-    unitRateUnit?: UnitRateUnit;
-  }[];
-  odometers: {
-    date: string;
-    startReading: number;
-    endReading: number;
-    oldVehicleId?: string;
-    notes?: string;
-  }[];
-  charging: {
-    label: string;
-    unitRateMinor: number;
-    unitRateUnit: UnitRateUnit;
-  }[];
-};
+// One-time GigFin v1 import, in two steps so no single transaction has to
+// hold the whole ledger (R1-12, R2-09):
+//   1. start: vehicles and charging vendors; returns the old -> new vehicle id
+//      map. Refused when the account already has ledger data unless the caller
+//      confirms (R1-13).
+//   2. chunk (repeated): income, expenses and odometer readings, with the
+//      vehicle id map.
+// The browser dialog calls importStart/importChunk for the signed-in user; the
+// operator CLI (scripts/migrate-sqlite.ts) calls the internal startForUser /
+// importForUser with the deployment admin key, so there's no public endpoint
+// or shared secret (R2-18). Rows are mapped from v1 by lib/migrate-v1.ts.
+//
+// Every row is checked against the shared contracts (R1-09); one that fails
+// is skipped and counted, so one bad v1 row can't abort the migration.
 
-// Shared import: insert vehicles first, remap old vehicle ids on dependent rows.
-export async function applyImport(
-  ctx: MutationCtx,
-  userId: string,
-  data: ImportData,
-) {
-  const now = Date.now();
-  const vmap = new Map<string, Id<"vehicles">>();
+const vehicleRow = z.object({
+  oldId: z.string(),
+  label: z.string().trim().min(1).max(80),
+  vehicleType: z.enum(VEHICLE_TYPES),
+  isDefault: z.boolean(),
+});
+const chargingRow = z.object({
+  label: z.string().trim().min(1).max(80),
+  unitRateMinor: minorUnits,
+  unitRateUnit: z.enum(UNIT_RATE_UNITS),
+});
+const expenseRow = z.object({
+  ...expenseFields,
+  oldVehicleId: z.string().optional(),
+});
+const odometerRow = odometerImportRowSchema.and(
+  z.object({ oldVehicleId: z.string().optional() }),
+);
 
-  for (const vh of data.vehicles) {
-    const id = await ctx.db.insert("vehicles", {
-      userId,
-      label: vh.label,
-      vehicleType: vh.vehicleType,
-      isDefault: vh.isDefault,
-      createdAt: now,
-      updatedAt: now,
-    });
-    vmap.set(vh.oldId, id);
-  }
-
-  for (const i of data.income) {
-    await ctx.db.insert("income", {
-      userId,
-      platform: i.platform,
-      amountMinor: i.amountMinor,
-      date: i.date,
-      createdAt: now,
-    });
-  }
-
-  for (const e of data.expenses) {
-    await ctx.db.insert("expenses", {
-      userId,
-      expenseType: e.expenseType,
-      amountMinor: e.amountMinor,
-      date: e.date,
-      vehicleId: e.oldVehicleId ? vmap.get(e.oldVehicleId) : undefined,
-      notes: e.notes,
-      unitRateMinor: e.unitRateMinor,
-      unitRateUnit: e.unitRateUnit,
-      createdAt: now,
-      updatedAt: now,
-    });
-  }
-
-  for (const o of data.odometers) {
-    await ctx.db.insert("odometers", {
-      userId,
-      date: o.date,
-      startReading: o.startReading,
-      endReading: o.endReading,
-      vehicleId: o.oldVehicleId ? vmap.get(o.oldVehicleId) : undefined,
-      notes: o.notes,
-      createdAt: now,
-      updatedAt: now,
-    });
-  }
-
-  for (const c of data.charging) {
-    await ctx.db.insert("chargingVendors", {
-      userId,
-      label: c.label,
-      unitRateMinor: c.unitRateMinor,
-      unitRateUnit: c.unitRateUnit,
-      createdAt: now,
-      updatedAt: now,
-    });
-  }
-
-  return {
-    vehicles: data.vehicles.length,
-    income: data.income.length,
-    expenses: data.expenses.length,
-    odometers: data.odometers.length,
-    charging: data.charging.length,
-  };
-}
-
+// Loose Convex arg validators: shapes only, so values are checked per row.
 const vehiclesArg = v.array(
   v.object({
     oldId: v.string(),
     label: v.string(),
-    vehicleType: vehicleTypeValidator,
+    vehicleType: v.string(),
     isDefault: v.boolean(),
-  }),
-);
-const incomeArg = v.array(
-  v.object({ platform: v.string(), amountMinor: v.number(), date: v.string() }),
-);
-const expensesArg = v.array(
-  v.object({
-    expenseType: expenseTypeValidator,
-    amountMinor: v.number(),
-    date: v.string(),
-    oldVehicleId: v.optional(v.string()),
-    notes: v.optional(v.string()),
-    unitRateMinor: v.optional(v.number()),
-    unitRateUnit: v.optional(unitRateUnitValidator),
-  }),
-);
-const odometersArg = v.array(
-  v.object({
-    date: v.string(),
-    startReading: v.number(),
-    endReading: v.number(),
-    oldVehicleId: v.optional(v.string()),
-    notes: v.optional(v.string()),
   }),
 );
 const chargingArg = v.array(
   v.object({
     label: v.string(),
     unitRateMinor: v.number(),
-    unitRateUnit: unitRateUnitValidator,
+    unitRateUnit: v.string(),
   }),
 );
+const vehicleIdsArg = v.array(
+  v.object({ oldId: v.string(), id: v.id("vehicles") }),
+);
+const ledgerArgs = {
+  income: v.array(
+    v.object({
+      platform: v.string(),
+      amountMinor: v.number(),
+      date: v.string(),
+    }),
+  ),
+  expenses: v.array(
+    v.object({
+      expenseType: v.string(),
+      amountMinor: v.number(),
+      date: v.string(),
+      oldVehicleId: v.optional(v.string()),
+      notes: v.optional(v.string()),
+      unitRateMinor: v.optional(v.number()),
+      unitRateUnit: v.optional(v.string()),
+    }),
+  ),
+  odometers: v.array(
+    v.object({
+      date: v.string(),
+      startReading: v.number(),
+      endReading: v.optional(v.number()), // absent: an open reading (R4-13)
+      oldVehicleId: v.optional(v.string()),
+      notes: v.optional(v.string()),
+    }),
+  ),
+};
 
-// In-app import for the signed-in user (used by the "Migrate from GigFin v1"
-// dialog). No secret — data is keyed to the authenticated user.
-export const importMine = authedMutationV({
+type StartData = {
+  vehicles: {
+    oldId: string;
+    label: string;
+    vehicleType: string;
+    isDefault: boolean;
+  }[];
+  charging: { label: string; unitRateMinor: number; unitRateUnit: string }[];
+  confirm?: boolean;
+};
+type ChunkData = {
+  vehicleIds: { oldId: string; id: Id<"vehicles"> }[];
+  income: unknown[];
+  expenses: unknown[];
+  odometers: unknown[];
+};
+
+async function hasLedgerData(ctx: MutationCtx, userId: string) {
+  for (const table of ["income", "expenses", "odometers", "shifts"] as const) {
+    const row = await ctx.db
+      .query(table)
+      .withIndex("by_user_date", (q) => q.eq("userId", userId))
+      .first();
+    if (row) return true;
+  }
+  return false;
+}
+
+async function hasOpenReading(ctx: MutationCtx, userId: string) {
+  const rows = await ctx.db
+    .query("odometers")
+    .withIndex("by_user_date", (q) => q.eq("userId", userId))
+    .collect();
+  return rows.some((o) => o.endReading === undefined);
+}
+
+export async function applyStart(
+  ctx: MutationCtx,
+  userId: string,
+  data: StartData,
+) {
+  if (!data.confirm && (await hasLedgerData(ctx, userId))) {
+    throw appError(
+      ERROR_CODES.CONFIRM_REQUIRED,
+      "This account already has income, expenses, mileage or shifts. Importing again adds a second copy of your v1 data.",
+    );
+  }
+  const now = Date.now();
+  const vehicles = data.vehicles.flatMap((raw) => {
+    const r = vehicleRow.safeParse(raw);
+    return r.success ? [r.data] : [];
+  });
+  // At most one default vehicle: the first imported default replaces any
+  // existing one (R1-13).
+  const firstDefault = vehicles.findIndex((vh) => vh.isDefault);
+  if (firstDefault >= 0) {
+    const current = await ctx.db
+      .query("vehicles")
+      .withIndex("by_user", (q) => q.eq("userId", userId))
+      .collect();
+    for (const vh of current) {
+      if (vh.isDefault) await ctx.db.patch(vh._id, { isDefault: false });
+    }
+  }
+  const vehicleIds: { oldId: string; id: Id<"vehicles"> }[] = [];
+  for (const [i, vh] of vehicles.entries()) {
+    const id = await ctx.db.insert("vehicles", {
+      userId,
+      label: vh.label,
+      vehicleType: vh.vehicleType,
+      isDefault: i === firstDefault,
+      createdAt: now,
+      updatedAt: now,
+    });
+    vehicleIds.push({ oldId: vh.oldId, id });
+  }
+  let charging = 0;
+  for (const raw of data.charging) {
+    const r = chargingRow.safeParse(raw);
+    if (!r.success) continue;
+    await ctx.db.insert("chargingVendors", {
+      userId,
+      ...r.data,
+      createdAt: now,
+      updatedAt: now,
+    });
+    charging++;
+  }
+  return {
+    vehicleIds,
+    vehicles: vehicles.length,
+    charging,
+    skipped:
+      data.vehicles.length - vehicles.length + data.charging.length - charging,
+  };
+}
+
+export async function applyChunk(
+  ctx: MutationCtx,
+  userId: string,
+  data: ChunkData,
+) {
+  const now = Date.now();
+  // The id map comes from the caller: every vehicle in it must be theirs.
+  const vmap = new Map<string, Id<"vehicles">>();
+  for (const { oldId, id } of data.vehicleIds) {
+    requireOwner(userId, await ctx.db.get(id));
+    vmap.set(oldId, id);
+  }
+  const vehicleFor = (oldId?: string) =>
+    oldId === undefined ? undefined : vmap.get(oldId);
+
+  let income = 0;
+  for (const raw of data.income) {
+    const r = incomeSchema.safeParse(raw);
+    if (!r.success) continue;
+    await ctx.db.insert("income", { userId, ...r.data, createdAt: now });
+    income++;
+  }
+
+  let expenses = 0;
+  for (const raw of data.expenses) {
+    const r = expenseRow.safeParse(raw);
+    if (!r.success) continue;
+    const { oldVehicleId, ...row } = r.data;
+    await ctx.db.insert("expenses", {
+      userId,
+      ...row,
+      vehicleId: vehicleFor(oldVehicleId),
+      createdAt: now,
+      updatedAt: now,
+    });
+    expenses++;
+  }
+
+  // At most one open reading, as for live logging and CSV import.
+  let openTaken = await hasOpenReading(ctx, userId);
+  let odometers = 0;
+  for (const raw of data.odometers) {
+    const r = odometerRow.safeParse(raw);
+    if (!r.success) continue;
+    if (r.data.endReading === undefined) {
+      if (openTaken) continue;
+      openTaken = true;
+    }
+    const { oldVehicleId, ...row } = r.data;
+    await ctx.db.insert("odometers", {
+      userId,
+      ...row,
+      vehicleId: vehicleFor(oldVehicleId),
+      createdAt: now,
+      updatedAt: now,
+    });
+    odometers++;
+  }
+
+  return {
+    income,
+    expenses,
+    odometers,
+    skipped:
+      data.income.length +
+      data.expenses.length +
+      data.odometers.length -
+      income -
+      expenses -
+      odometers,
+  };
+}
+
+// In-app import for the signed-in user (the "Migrate from GigFin v1" dialog).
+export const importStart = authedMutationV({
   args: {
     vehicles: vehiclesArg,
-    income: incomeArg,
-    expenses: expensesArg,
-    odometers: odometersArg,
     charging: chargingArg,
+    confirm: v.optional(v.boolean()),
   },
-  handler: (ctx, args) => applyImport(ctx, ctx.userId, args),
+  handler: (ctx, args) => applyStart(ctx, ctx.userId, args),
 });
 
-// CLI import (scripts/migrate-sqlite.ts) for an explicit user id, guarded by
-// MIGRATION_SECRET. Remove / rotate the secret after migrating.
-export const importForUser = mutation({
+export const importChunk = authedMutationV({
+  args: { vehicleIds: vehicleIdsArg, ...ledgerArgs },
+  handler: (ctx, args) => applyChunk(ctx, ctx.userId, args),
+});
+
+// The CLI names the target account by its sign-in email, or by user id. The
+// user must exist.
+async function resolveUser(
+  ctx: MutationCtx,
+  target: { userId?: string; email?: string },
+): Promise<string> {
+  if (target.email) {
+    const user = await ctx.runQuery(components.betterAuth.adapter.findOne, {
+      model: "user",
+      where: [{ field: "email", value: target.email.trim().toLowerCase() }],
+    });
+    if (user) return String(user._id);
+  } else if (target.userId) {
+    // A malformed id fails to decode: treat it like an unknown one.
+    const user = await authComponent
+      .getAnyUserById(ctx, target.userId)
+      .catch(() => null);
+    if (user) return target.userId;
+  }
+  throw appError(
+    ERROR_CODES.NOT_FOUND,
+    "No GigFin account matches that email or user id. Sign up in the app first.",
+  );
+}
+
+// CLI (scripts/migrate-sqlite.ts): step 1 for an account named by email or id.
+// Internal: only callable with the deployment admin key (`convex run`).
+export const startForUser = internalMutation({
   args: {
-    secret: v.string(),
-    userId: v.string(),
+    userId: v.optional(v.string()),
+    email: v.optional(v.string()),
     vehicles: vehiclesArg,
-    income: incomeArg,
-    expenses: expensesArg,
-    odometers: odometersArg,
     charging: chargingArg,
+    confirm: v.optional(v.boolean()),
   },
-  handler: async (ctx, args) => {
-    const expected = process.env.MIGRATION_SECRET;
-    if (!expected || args.secret !== expected) {
-      throw new Error("Invalid or unset MIGRATION_SECRET");
-    }
-    return applyImport(ctx, args.userId, args);
+  handler: async (ctx, { userId, email, ...data }) => {
+    const resolved = await resolveUser(ctx, { userId, email });
+    return { userId: resolved, ...(await applyStart(ctx, resolved, data)) };
   },
+});
+
+// CLI step 2, once per chunk, with the user id startForUser returned.
+export const importForUser = internalMutation({
+  args: { userId: v.string(), vehicleIds: vehicleIdsArg, ...ledgerArgs },
+  handler: async (ctx, { userId, ...data }) =>
+    applyChunk(ctx, await resolveUser(ctx, { userId }), data),
 });
