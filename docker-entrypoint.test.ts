@@ -116,4 +116,21 @@ describe("docker-entrypoint.sh", () => {
     );
     for (const call of cli) expect(call).toMatch(/^bunx CI=1 /);
   });
+
+  it.each([
+    ["https://gigfin.example", "", true],
+    ["https://gigfin.example", "x-real-ip", false],
+    ["http://localhost:3000", "", false],
+    ["http://127.0.0.1:3000", "", false],
+  ])(
+    "warns about an untrusted client IP when SITE_URL=%s and the header is %j",
+    (siteUrl, header, warns) => {
+      const { status, stderr } = run({
+        SITE_URL: siteUrl,
+        GIGFIN_CLIENT_IP_HEADER: header,
+      });
+      expect(status).toBe(0);
+      expect(/GIGFIN_CLIENT_IP_HEADER/.test(stderr)).toBe(warns);
+    },
+  );
 });
