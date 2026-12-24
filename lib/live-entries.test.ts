@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { formatDuration } from "./format";
 import {
   isOpenReading,
   isOpenShift,
@@ -24,6 +25,20 @@ describe("shiftElapsedMinutes (R3-05)", () => {
     const shift = { date: "2026-12-23", startMinutes: 22 * 60 };
     // 00:30 the next day: the old same-day maths showed "0m elapsed".
     expect(shiftElapsedMinutes(shift, at(2026, 12, 24, 0, 30))).toBe(150);
+  });
+
+  it("owner's report: a shift started 22:00 reads 3h 30m at 01:30 next day, not 0", () => {
+    const shift = { date: "2026-12-23", startMinutes: 22 * 60 };
+    const now = at(2026, 12, 24, 1, 30);
+    // The card's old maths: local minutes now minus start minutes, floored at 0.
+    const oldElapsed = Math.max(
+      0,
+      now.getHours() * 60 + now.getMinutes() - shift.startMinutes,
+    );
+    expect(formatDuration(oldElapsed)).toBe("0m");
+    expect(formatDuration(shiftElapsedMinutes(shift, now))).toBe("3h 30m");
+    // ...and it can still be ended at "now" (stored as 22:00 -> 01:30).
+    expect(shiftEndMode(shift, now)).toBe("now");
   });
 
   it("is plain minutes since the start on the same day", () => {
