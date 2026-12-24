@@ -3,7 +3,7 @@
 // Reference integrity: R1-05 (vendor delete), R1-07 (expense delete cascades
 // receipts), R1-08 (receipt attach only takes the caller's fresh uploads),
 // R1-14 (vehicle delete clears shift and recurring refs through indexes).
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { api } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { expectCode, setup, stubAuth } from "./test.helpers";
@@ -243,6 +243,40 @@ describe("R1-08: receipts.attach only takes the caller's own fresh upload", () =
       }),
       "FORBIDDEN",
     );
+  });
+
+  it("two uploads in flight attach in either order", async () => {
+    const { t, as } = setup();
+    vi.useFakeTimers();
+    try {
+      const e1 = await addExpense(as, A);
+      const e2 = await addExpense(as, A);
+      vi.setSystemTime(1_000_000);
+      await as(A).mutation(api.receipts.generateUploadUrl, {}); // ticket 1
+      vi.setSystemTime(1_001_000);
+      const b1 = await t.run((ctx) => ctx.storage.store(new Blob(["one"])));
+      vi.setSystemTime(1_002_000);
+      await as(A).mutation(api.receipts.generateUploadUrl, {}); // ticket 2
+      vi.setSystemTime(1_003_000);
+      const b2 = await t.run((ctx) => ctx.storage.store(new Blob(["two"])));
+      // The second upload finishes attaching first.
+      await as(A).mutation(api.receipts.attach, {
+        expenseId: e2,
+        storageId: b2,
+        mime: "image/png",
+      });
+      await as(A).mutation(api.receipts.attach, {
+        expenseId: e1,
+        storageId: b1,
+        mime: "image/png",
+      });
+      const tickets = await t.run((ctx) =>
+        ctx.db.query("uploadTickets").collect(),
+      );
+      expect(tickets).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("a storage id that no longer exists is NOT_FOUND", async () => {
