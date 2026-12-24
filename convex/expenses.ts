@@ -1,8 +1,8 @@
-import { v } from "convex/values";
+import { zid } from "convex-helpers/server/zod";
+import { expenseFields } from "../lib/schemas/expense";
 import type { Id } from "./_generated/dataModel";
 import type { QueryCtx } from "./_generated/server";
-import { expenseTypeValidator, unitRateUnitValidator } from "./lib/constants";
-import { authedMutationV, authedQueryV } from "./lib/functions";
+import { authedMutation, authedQueryV } from "./lib/functions";
 import { requireOwner } from "./lib/owner";
 
 // Guard: an optional vehicle reference must belong to the same user.
@@ -26,14 +26,9 @@ async function assertOwnedVendor(
 }
 
 const fields = {
-  expenseType: expenseTypeValidator,
-  amountMinor: v.number(),
-  date: v.string(),
-  vehicleId: v.optional(v.id("vehicles")),
-  vendorId: v.optional(v.id("chargingVendors")),
-  notes: v.optional(v.string()),
-  unitRateMinor: v.optional(v.number()),
-  unitRateUnit: v.optional(unitRateUnitValidator),
+  ...expenseFields,
+  vehicleId: zid("vehicles").optional(),
+  vendorId: zid("chargingVendors").optional(),
 };
 
 export const list = authedQueryV({
@@ -46,7 +41,7 @@ export const list = authedQueryV({
       .collect(),
 });
 
-export const add = authedMutationV({
+export const add = authedMutation({
   args: fields,
   handler: async (ctx, args) => {
     await assertOwnedVehicle(ctx, ctx.userId, args.vehicleId);
@@ -61,8 +56,8 @@ export const add = authedMutationV({
   },
 });
 
-export const update = authedMutationV({
-  args: { id: v.id("expenses"), ...fields },
+export const update = authedMutation({
+  args: { id: zid("expenses"), ...fields },
   handler: async (ctx, args) => {
     requireOwner(ctx.userId, await ctx.db.get(args.id));
     await assertOwnedVehicle(ctx, ctx.userId, args.vehicleId);
@@ -72,8 +67,8 @@ export const update = authedMutationV({
   },
 });
 
-export const remove = authedMutationV({
-  args: { id: v.id("expenses") },
+export const remove = authedMutation({
+  args: { id: zid("expenses") },
   handler: async (ctx, args) => {
     requireOwner(ctx.userId, await ctx.db.get(args.id));
     await ctx.db.delete(args.id);

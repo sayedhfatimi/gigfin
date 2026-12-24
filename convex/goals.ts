@@ -1,21 +1,15 @@
 import { v } from "convex/values";
 import { z } from "zod";
-import { goalPeriodValidator, goalTypeValidator } from "./lib/constants";
-import { authedMutationV, authedQuery } from "./lib/functions";
+import { goalFields } from "../lib/schemas/planning";
+import { authedMutation, authedMutationV, authedQuery } from "./lib/functions";
 import { requireOwner } from "./lib/owner";
 import { periodStart } from "./lib/period";
 
 const sum = <T>(rows: T[], pick: (r: T) => number) =>
   rows.reduce((a, r) => a + pick(r), 0);
 
-export const add = authedMutationV({
-  args: {
-    type: goalTypeValidator,
-    period: goalPeriodValidator,
-    targetMinor: v.number(),
-    startDate: v.string(),
-    endDate: v.optional(v.string()),
-  },
+export const add = authedMutation({
+  args: goalFields,
   handler: async (ctx, args) => {
     const now = Date.now();
     return ctx.db.insert("goals", {

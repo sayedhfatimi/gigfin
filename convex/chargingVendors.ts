@@ -1,13 +1,7 @@
-import { v } from "convex/values";
-import { unitRateUnitValidator } from "./lib/constants";
-import { authedMutationV, authedQueryV } from "./lib/functions";
+import { zid } from "convex-helpers/server/zod";
+import { chargingVendorFields as fields } from "../lib/schemas/charging-vendor";
+import { authedMutation, authedQueryV } from "./lib/functions";
 import { requireOwner } from "./lib/owner";
-
-const fields = {
-  label: v.string(),
-  unitRateMinor: v.number(),
-  unitRateUnit: unitRateUnitValidator,
-};
 
 export const list = authedQueryV({
   args: {},
@@ -18,7 +12,7 @@ export const list = authedQueryV({
       .collect(),
 });
 
-export const add = authedMutationV({
+export const add = authedMutation({
   args: fields,
   handler: async (ctx, args) => {
     const now = Date.now();
@@ -33,8 +27,8 @@ export const add = authedMutationV({
   },
 });
 
-export const update = authedMutationV({
-  args: { id: v.id("chargingVendors"), ...fields },
+export const update = authedMutation({
+  args: { id: zid("chargingVendors"), ...fields },
   handler: async (ctx, args) => {
     requireOwner(ctx.userId, await ctx.db.get(args.id));
     await ctx.db.patch(args.id, {
@@ -46,8 +40,8 @@ export const update = authedMutationV({
   },
 });
 
-export const remove = authedMutationV({
-  args: { id: v.id("chargingVendors") },
+export const remove = authedMutation({
+  args: { id: zid("chargingVendors") },
   handler: async (ctx, args) => {
     requireOwner(ctx.userId, await ctx.db.get(args.id));
     await ctx.db.delete(args.id);

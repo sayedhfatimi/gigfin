@@ -1,18 +1,14 @@
 import type { GenericMutationCtx } from "convex/server";
 import { v } from "convex/values";
+import { recurringIncomeFields } from "../lib/schemas/recurring";
 import type { DataModel, Doc } from "./_generated/dataModel";
 import { internalMutation } from "./_generated/server";
-import { recurringCadenceValidator } from "./lib/constants";
-import { authedMutationV, authedQueryV } from "./lib/functions";
+import { authedMutation, authedMutationV, authedQueryV } from "./lib/functions";
 import { requireOwner } from "./lib/owner";
 import { advance } from "./lib/recurring";
 
 const fields = {
-  platform: v.string(),
-  amountMinor: v.number(),
-  cadence: recurringCadenceValidator,
-  nextDueDate: v.string(),
-  notes: v.optional(v.string()),
+  ...recurringIncomeFields,
 };
 
 export const list = authedQueryV({
@@ -24,7 +20,7 @@ export const list = authedQueryV({
       .collect(),
 });
 
-export const add = authedMutationV({
+export const add = authedMutation({
   args: fields,
   handler: async (ctx, args) => {
     const now = Date.now();

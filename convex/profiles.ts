@@ -1,12 +1,6 @@
-import { v } from "convex/values";
-import {
-  odometerUnitValidator,
-  taxJurisdictionValidator,
-  unitSystemValidator,
-  volumeUnitValidator,
-} from "./lib/constants";
+import { profileSettingsFields } from "../lib/schemas/profile";
 import { appError, ERROR_CODES } from "./lib/errors";
-import { authedMutationV, authedQueryV } from "./lib/functions";
+import { authedMutation, authedMutationV, authedQueryV } from "./lib/functions";
 
 const DEFAULTS = {
   currency: "GBP",
@@ -44,14 +38,8 @@ export const ensure = authedMutationV({
   },
 });
 
-export const updateSettings = authedMutationV({
-  args: {
-    currency: v.optional(v.string()),
-    unitSystem: v.optional(unitSystemValidator),
-    volumeUnit: v.optional(volumeUnitValidator),
-    odometerUnit: v.optional(odometerUnitValidator),
-    taxJurisdiction: v.optional(taxJurisdictionValidator),
-  },
+export const updateSettings = authedMutation({
+  args: profileSettingsFields,
   handler: async (ctx, args) => {
     const existing = await ctx.db
       .query("profiles")
