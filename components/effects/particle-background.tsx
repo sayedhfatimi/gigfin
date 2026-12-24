@@ -2,7 +2,7 @@
 
 import { useTheme } from "next-themes";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { bucketConnections, shouldDrawFrame } from "@/lib/particles";
+import { bucketConnections, shouldDrawFrame, stepScale } from "@/lib/particles";
 
 interface Particle {
   x: number;
@@ -159,14 +159,15 @@ export function ParticleBackground({
       mouseRef.current = { x: e.clientX, y: e.clientY };
     };
 
-    const step = () => {
+    // `k` = how many 60 Hz frames of motion to apply (see stepScale).
+    const step = (k: number) => {
       const w = window.innerWidth;
       const h = window.innerHeight;
       const mouse = mouseRef.current;
 
       for (const p of particlesRef.current) {
-        p.x += p.vx;
-        p.y += p.vy;
+        p.x += p.vx * k;
+        p.y += p.vy * k;
 
         if (p.x < 0) p.x = w;
         if (p.x > w) p.x = 0;
@@ -179,30 +180,34 @@ export function ParticleBackground({
           const dist = Math.sqrt(dx * dx + dy * dy);
           if (dist < 150 && dist > 0) {
             const force = (150 - dist) / 150;
-            p.vx += (dx / dist) * force * 0.02;
-            p.vy += (dy / dist) * force * 0.02;
+            p.vx += (dx / dist) * force * 0.02 * k;
+            p.vy += (dy / dist) * force * 0.02 * k;
           }
         }
 
         const currentSpeed = Math.sqrt(p.vx * p.vx + p.vy * p.vy);
         if (currentSpeed > speed * 2) {
-          p.vx *= 0.98;
-          p.vy *= 0.98;
+          const damping = 0.98 ** k;
+          p.vx *= damping;
+          p.vy *= damping;
         }
       }
     };
 
-    let lastDrawn = 0;
+    // null until the first frame after (re)starting, which moves one step.
+    let lastDrawn: number | null = null;
     const animate = (now: number) => {
       animationRef.current = requestAnimationFrame(animate);
-      if (!shouldDrawFrame(lastDrawn, now)) return;
+      if (lastDrawn !== null && !shouldDrawFrame(lastDrawn, now)) return;
+      // Move by elapsed time, so speed is the same at any draw rate.
+      step(lastDrawn === null ? 1 : stepScale(now - lastDrawn));
       lastDrawn = now;
-      step();
       draw();
     };
 
     const start = () => {
       cancelAnimationFrame(animationRef.current);
+      lastDrawn = null;
       animationRef.current = requestAnimationFrame(animate);
     };
     const stop = () => cancelAnimationFrame(animationRef.current);
