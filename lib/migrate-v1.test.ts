@@ -1,9 +1,11 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   canonicalJson,
   chunkHash,
   chunkLedger,
+  contentHash,
   mapV1,
+  payloadHash,
   V1_QUERIES,
   type V1Tables,
   v1Date,
@@ -248,6 +250,62 @@ describe("content hashes", () => {
   it("every v1 query has a fixed row order", () => {
     for (const sql of Object.values(V1_QUERIES)) {
       expect(sql).toMatch(/ORDER BY rowid$/);
+    }
+  });
+});
+
+// Recorded from the Web Crypto implementation (before @noble/hashes): the
+// hashes runs already store must not change.
+const VECTOR_CHUNK = {
+  income: [{ platform: "Uber", amountMinor: 1200, date: "2026-01-10" }],
+  expenses: [
+    {
+      expenseType: "parking" as const,
+      amountMinor: 200,
+      date: "2026-01-06",
+      notes: "領収書 ملاحظة",
+    },
+  ],
+  odometers: [{ date: "2026-01-07", startReading: 1000 }],
+};
+const VECTOR_PAYLOAD = {
+  vehicles: [
+    { oldId: "1", label: "Car", vehicleType: "EV" as const, isDefault: true },
+  ],
+  charging: [
+    { label: "Home", unitRateMinor: 25, unitRateUnit: "kwh" as const },
+  ],
+  ...VECTOR_CHUNK,
+  dropped: 2,
+};
+const HASH_VECTORS = {
+  empty: "12ae32cb1ec02d01eda3581b127c1fee3b0dc53572ed6baf239721a03d82e126",
+  abc: "6cc43f858fbb763301637b5af970e2a46b46f461f27e5a0f41e009c59b827b25",
+  chunk: "2b6d3a3e885bf0e68bebb4cba60d1cad376fadceaaaf697cc9df8dfa1da37596",
+  payload: "6b89e6eb5d56030190fbed1d59b1241e731a401ba9ae3cdcb0ce63e5f6f5d18c",
+};
+
+describe("content hash vectors", () => {
+  async function all() {
+    return {
+      empty: await contentHash(""),
+      abc: await contentHash("abc"),
+      chunk: await chunkHash(VECTOR_CHUNK),
+      payload: await payloadHash(VECTOR_PAYLOAD),
+    };
+  }
+
+  it("match the hashes stored by earlier runs", async () => {
+    expect(await all()).toEqual(HASH_VECTORS);
+  });
+
+  it("work without Web Crypto (plain-HTTP LAN installs)", async () => {
+    // Browsers expose crypto.subtle only on HTTPS or localhost.
+    vi.stubGlobal("crypto", {});
+    try {
+      expect(await all()).toEqual(HASH_VECTORS);
+    } finally {
+      vi.unstubAllGlobals();
     }
   });
 });

@@ -3,6 +3,8 @@
 // (scripts/migrate-sqlite.ts, bun:sqlite), so both read the same columns,
 // filter unknown enum values the same way and chunk the same way (RX-12).
 // Pure TypeScript: no browser, Bun or Convex runtime APIs.
+import { sha256 } from "@noble/hashes/sha2.js";
+import { bytesToHex, utf8ToBytes } from "@noble/hashes/utils.js";
 import {
   EXPENSE_TYPES,
   type ExpenseType,
@@ -237,13 +239,12 @@ export function canonicalJson(value: unknown): string {
   return JSON.stringify(value);
 }
 
-// Hex SHA-256 of a value's canonical JSON (Web Crypto: browser, Bun, Convex).
+// Hex SHA-256 of a value's canonical JSON. Pure JavaScript (@noble/hashes),
+// not Web Crypto: browsers only expose crypto.subtle on HTTPS or localhost,
+// and GigFin is often served over plain HTTP on a LAN. Same digest in the
+// browser, the CLI and the Convex runtime.
 export async function contentHash(value: unknown): Promise<string> {
-  const bytes = new TextEncoder().encode(canonicalJson(value));
-  const digest = await crypto.subtle.digest("SHA-256", bytes);
-  return Array.from(new Uint8Array(digest), (b) =>
-    b.toString(16).padStart(2, "0"),
-  ).join("");
+  return bytesToHex(sha256(utf8ToBytes(canonicalJson(value))));
 }
 
 // The hash a migration run records for the whole file: resuming with a
