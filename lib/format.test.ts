@@ -48,6 +48,14 @@ describe("formatDate", () => {
     expect(out).toMatch(/11/);
   });
 
+  it("renders the stored calendar day in every time zone", () => {
+    // The suite runs west of UTC (vitest.config.ts): midnight UTC on the 5th is
+    // still the 4th locally, which is what users west of UTC used to see.
+    expect(new Date(Date.UTC(2026, 0, 5)).getDate()).toBe(4);
+    expect(formatDate("2026-01-05")).toBe("5 Jan 2026");
+    expect(formatDate("2026-12-31")).toBe("31 Dec 2026");
+  });
+
   it("returns the input unchanged when malformed", () => {
     expect(formatDate("not-a-date")).toBe("not-a-date");
   });

@@ -20,10 +20,13 @@ export function parseMoneyToMinor(input: string): number | null {
   return Math.round(n * 100);
 }
 
+// An ISO calendar date is a day, not an instant: build it at UTC midnight and
+// format it in UTC, so every viewer sees the stored day whatever their zone.
 export function formatDate(iso: string, locale = "en-GB"): string {
   const [y, m, d] = iso.split("-").map(Number);
   if (!y || !m || !d) return iso;
   return new Date(Date.UTC(y, m - 1, d)).toLocaleDateString(locale, {
+    timeZone: "UTC",
     year: "numeric",
     month: "short",
     day: "numeric",
